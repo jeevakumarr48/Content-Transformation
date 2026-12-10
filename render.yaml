@@ -22,8 +22,14 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.8-flash
-      - key: OPENAI_API_KEY        # optional, paid; used as fallback when set
+      - key: GROQ_API_KEY          # free key from https://console.groq.com/keys — first fallback
         sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: OPENAI_API_KEY        # optional, paid; last fallback when set
+        sync: false
+      - key: AI_FALLBACK_ORDER
+        value: gemini,groq,openai
       # Free Gemini keys have low per-minute limits: fewer parallel calls, more patient retries.
       - key: AI_MAX_CONCURRENCY
         value: "2"

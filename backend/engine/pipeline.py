@@ -116,7 +116,7 @@ class TransformationEngine:
         if not text or not text.strip():
             raise CapacityError("Input text is empty.")
         if not self.router.order():
-            raise NoProviderConfigured("No AI provider is configured. Set OPENAI_API_KEY or GEMINI_API_KEY on the server.")
+            raise NoProviderConfigured("No AI provider is configured. Set GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY on the server.")
         plan = self.plan(text, options)
         if plan["over_capacity"]:
             raise CapacityError(" ".join(plan["warnings"][:2]))
@@ -168,6 +168,7 @@ class TransformationEngine:
         return resumed
 
     def retry_failed(self, job_id: str) -> int:
+        self.router.reset()
         reset = self.store.reset_failed_chunks(job_id)
         job = self.store.get_job(job_id)
         self.store.update_job(job_id, status="queued", stage="retrying", error=None,
@@ -222,6 +223,18 @@ class TransformationEngine:
             await self._process_map_chunks(job_id, options, strategy, doc_context)
             map_chunks = self.store.get_chunks(job_id, "map")
             failed = [c for c in map_chunks if c["status"] == "failed"]
+            # Self-healing: give failed chunks another go after a pause (quotas and
+            # rate limits often clear), before involving the user.
+            for _round in range(self.settings.auto_retry_rounds):
+                if not failed:
+                    break
+                self.store.update_job(job_id, stage="retrying")
+                await asyncio.sleep(self.settings.auto_retry_delay_s)
+                self.store.reset_failed_chunks(job_id)
+                self.store.update_job(job_id, stage="processing")
+                await self._process_map_chunks(job_id, options, strategy, doc_context)
+                map_chunks = self.store.get_chunks(job_id, "map")
+                failed = [c for c in map_chunks if c["status"] == "failed"]
             if failed:
                 self._fail(job_id, f"{len(failed)} of {len(map_chunks)} chunks failed after retries and fallback. "
                                    f"Completed chunks are saved; retry to process only the failed ones. "

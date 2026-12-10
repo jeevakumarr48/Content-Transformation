@@ -2,7 +2,8 @@
 
 Providers:
   * OpenAI  (Responses API, preferred)
-  * Gemini  (generateContent, secondary)
+  * Gemini  (generateContent)
+  * Groq    (OpenAI-compatible Chat Completions)
   * Mock    (deterministic, for automated tests and local development only;
              refused when APP_ENV=production)
 
@@ -232,6 +233,46 @@ class GeminiProvider(BaseProvider):
                                 output_tokens=usage.get("candidatesTokenCount"), finish_reason=finish.lower())
 
 
+class GroqProvider(BaseProvider):
+    """Groq's OpenAI-compatible Chat Completions API (free tier available)."""
+    name = "groq"
+
+    async def generate(self, system, user, max_output_tokens, *, json_mode=False):
+        s = self.settings
+        payload: dict = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "max_completion_tokens": max_output_tokens,
+            "temperature": 0.4,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": f"Bearer {s.groq_api_key}", "Content-Type": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(s.request_timeout_s, connect=15.0)) as client:
+                response = await client.post(f"{s.groq_base_url}/chat/completions", headers=headers, json=payload)
+        except httpx.TimeoutException as exc:
+            raise ProviderError("groq: request timed out", provider=self.name, retryable=True) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"groq: network error ({type(exc).__name__})", provider=self.name, retryable=True) from exc
+        if response.status_code == 413:
+            raise ProviderError("groq: request is larger than this key's tokens-per-minute limit", provider=self.name, status=413)
+        if response.status_code >= 400:
+            raise _http_error(self.name, response)
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+        except (ValueError, KeyError, IndexError) as exc:
+            raise ProviderError("groq: malformed response", provider=self.name, retryable=True) from exc
+        text = (choice.get("message") or {}).get("content") or ""
+        if choice.get("finish_reason") == "length":
+            raise IncompleteOutputError("groq: output hit the max_completion_tokens limit", provider=self.name)
+        usage = data.get("usage") or {}
+        return GenerationResult(text=text, provider=self.name, model=data.get("model") or self.model,
+                                input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
+                                finish_reason=choice.get("finish_reason") or "stop")
+
+
 class MockProvider(BaseProvider):
     """Deterministic provider for infrastructure tests. Never used in production.
 
@@ -303,18 +344,33 @@ class MockProvider(BaseProvider):
 
 # --------------------------------------------------------------------------- router
 class ProviderRouter:
-    """Primary/fallback routing with bounded retries and shared rate-limit cooldown."""
+    """Routes each call through the provider chain (e.g. Gemini -> Groq -> OpenAI).
+
+    Seamless fallback, decided per call (so per chunk, mid-job):
+      * transient errors (timeouts, 5xx, short rate limits) are retried with backoff
+      * a long rate-limit wait, an exhausted quota, a bad key or a missing model
+        moves straight to the next provider
+      * providers that failed that way are skipped by later calls for a while
+        (circuit breaker) instead of being tried and failing on every chunk
+      * an output cut off by one provider's token limit is retried on the next
+    """
+
+    LONG_WAIT_S = 15.0
+    QUOTA_COOLDOWN_S = 15 * 60
+    AUTH_COOLDOWN_S = 60 * 60
 
     def __init__(self, settings: Settings, providers: dict[str, BaseProvider] | None = None):
         self.settings = settings
         self.providers: dict[str, BaseProvider] = providers or {
             "openai": OpenAIProvider(settings),
             "gemini": GeminiProvider(settings),
+            "groq": GroqProvider(settings),
             "mock": MockProvider(settings),
         }
         self.backoff_base = 1.0
         self.max_backoff = 30.0
-        self._cooldown_until = 0.0
+        self._cooldown: dict[str, float] = {}       # short rate-limit pauses
+        self._disabled: dict[str, tuple[float, str]] = {}  # quota/auth/model problems
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
 
     def order(self) -> list[str]:
@@ -323,42 +379,86 @@ class ProviderRouter:
             return []
         return [p for p in usable if p in self.providers]
 
-    def describe(self) -> dict:
-        order = self.order()
-        return {"order": order, "primary": order[0] if order else None,
-                "model": self.settings.model_for(order[0]) if order else None}
+    def status(self) -> dict:
+        now = time.monotonic()
+        return {name: {"available_in_s": round(max(0.0, until - now)), "reason": reason}
+                for name, (until, reason) in self._disabled.items() if until > now}
 
-    async def _wait_for_cooldown(self):
-        delay = self._cooldown_until - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
+    def _available_at(self, name: str) -> float:
+        disabled = self._disabled.get(name, (0.0, ""))[0]
+        return max(disabled, self._cooldown.get(name, 0.0))
+
+    def _plan(self, order: list[str]) -> list[str]:
+        """Providers that are usable now keep their order; benched ones go last."""
+        now = time.monotonic()
+        ready = [n for n in order if self._available_at(n) <= now]
+        benched = sorted((n for n in order if self._available_at(n) > now), key=self._available_at)
+        return ready + benched
+
+    def _bench(self, name: str, seconds: float, reason: str) -> None:
+        until = time.monotonic() + seconds
+        if until > self._disabled.get(name, (0.0, ""))[0]:
+            self._disabled[name] = (until, reason)
+
+    def reset(self) -> None:
+        """Forget benched providers (e.g. when the user asks to retry)."""
+        self._disabled.clear()
+        self._cooldown.clear()
+
+    def _cap(self, name: str, requested: int) -> int:
+        if name == "groq":
+            return min(requested, self.settings.groq_max_output_tokens)
+        return requested
 
     async def generate(self, system: str, user: str, max_output_tokens: int, *, json_mode: bool = False) -> GenerationResult:
         order = self.order()
         if not order:
             raise NoProviderConfigured(
-                "No AI provider is configured. Set OPENAI_API_KEY or GEMINI_API_KEY on the server.")
+                "No AI provider is configured. Set GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY on the server.")
+        plan = self._plan(order)
         errors: list[str] = []
         attempts = 0
-        for index, name in enumerate(order):
+        incomplete: IncompleteOutputError | None = None
+        for index, name in enumerate(plan):
             provider = self.providers[name]
+            has_next = index < len(plan) - 1
+            # Skip a benched provider while others remain. As the last option it is tried
+            # anyway, after at most a short rate-limit pause.
+            if self._available_at(name) > time.monotonic():
+                if has_next:
+                    continue
+                pause = self._cooldown.get(name, 0.0) - time.monotonic()
+                if pause > 0:
+                    await asyncio.sleep(min(60.0, pause))
             for attempt in range(self.settings.max_retries + 1):
                 attempts += 1
-                await self._wait_for_cooldown()
                 try:
                     async with self._semaphore:
-                        result = await provider.generate(system, user, max_output_tokens, json_mode=json_mode)
-                except IncompleteOutputError:
-                    raise
+                        result = await provider.generate(system, user, self._cap(name, max_output_tokens), json_mode=json_mode)
+                except IncompleteOutputError as exc:
+                    errors.append(str(exc))
+                    incomplete = exc
+                    break  # another provider may allow a longer output
                 except ProviderError as exc:
                     errors.append(str(exc))
                     log.warning("provider %s attempt %d failed: %s", name, attempt + 1, exc)
+                    if exc.status in (401, 403):
+                        self._bench(name, self.AUTH_COOLDOWN_S, "authentication failed")
+                        break
+                    if exc.status == 404:
+                        self._bench(name, self.AUTH_COOLDOWN_S, "model not found")
+                        break
+                    if exc.status == 429 and not exc.retryable:
+                        self._bench(name, self.QUOTA_COOLDOWN_S, "quota exhausted")
+                        break
                     if not exc.retryable or attempt >= self.settings.max_retries:
                         break
                     wait = exc.retry_after if exc.retry_after is not None else \
                         min(self.max_backoff, self.backoff_base * (2 ** attempt)) * (0.75 + random.random() * 0.5)
                     if exc.status == 429:
-                        self._cooldown_until = max(self._cooldown_until, time.monotonic() + min(wait, 60.0))
+                        self._cooldown[name] = max(self._cooldown.get(name, 0.0), time.monotonic() + min(wait, 120.0))
+                        if wait > self.LONG_WAIT_S and has_next:
+                            break  # don't stall the job: hand over to the next provider now
                     await asyncio.sleep(min(wait, 60.0))
                     continue
                 if not result.text or not result.text.strip():
@@ -367,9 +467,12 @@ class ProviderRouter:
                         break
                     continue
                 result.attempts = attempts
-                result.fallback_used = index > 0
+                result.fallback_used = name != order[0]
                 result.errors = errors
                 return result
+        if incomplete is not None:
+            raise IncompleteOutputError("Every available provider hit its output-token limit for this text.",
+                                        provider=incomplete.provider)
         raise AllProvidersFailed("All configured AI providers failed. " + " | ".join(errors[-3:]),
                                  retryable=True)
 

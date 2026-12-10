@@ -4,7 +4,7 @@ AI-powered content transformation: paste text or upload a TXT, PDF or DOCX file,
 
 - **Frontend:** React 19, Vite, TypeScript, Tailwind CSS 4, React Router
 - **Backend:** FastAPI (Python 3.12+), SQLAlchemy Core (SQLite by default, PostgreSQL-ready)
-- **AI providers:** Google Gemini (free tier, default for the free deployment) and OpenAI (Responses API), with automatic fallback
+- **AI providers:** Google Gemini and Groq (both with free tiers) and OpenAI (Responses API, optional), with automatic per-chunk fallback in the order Gemini → Groq → OpenAI
 
 ---
 
@@ -18,7 +18,7 @@ FastAPI  backend/main.py
   ├── backend/engine/            ← transformation platform (this README)
   │   ├── api.py                 HTTP routes, validation, rate limiting
   │   ├── config.py              environment loading + validation (fails fast)
-  │   ├── providers.py           OpenAI / Gemini / mock, retries, timeouts, 429 handling, fallback
+  │   ├── providers.py           Gemini / Groq / OpenAI / mock, retries, timeouts, 429 handling, fallback chain
   │   ├── modes.py               15 modes, 10 tones, 10 formats, structured prompts
   │   ├── extraction.py          TXT / PDF / DOCX → structured text (in memory, no temp files)
   │   ├── chunking.py            paragraph/sentence-aware chunking with overlap + heading paths
@@ -42,6 +42,17 @@ FastAPI  backend/main.py
 | 5. Reconstruction | Per-chunk modes: outputs joined in source order, boundary repetition removed, dropped section headings restored. Whole-document modes (summary, blog, email, social, article, or any whole-document format): chunks are condensed into factual digests, recursively condensed if needed, then written as one piece |
 | 6. Validation | Every chunk must have output; heuristic checks for meaning, facts and figures, length, structure, readability and repetition |
 | 7. Output | Stored on the job; available in Results, History and exports |
+
+### Provider fallback
+
+Every AI call (so every chunk) goes through the chain **Gemini → Groq → OpenAI** (only providers with a key take part; order set by `AI_FALLBACK_ORDER`):
+
+- Timeouts, server errors and short rate limits are retried with backoff on the same provider.
+- A long rate-limit wait, an exhausted quota, an invalid key, a missing model, or an output cut off by that provider's token limit hands the call to the next provider straight away.
+- A provider that failed for quota, key or model reasons is skipped by later chunks for a while (15 min for quota, 1 h for key/model) instead of failing on every chunk; it is still used as a last resort.
+- If chunks still fail, the job waits `AUTO_RETRY_DELAY_SECONDS` and retries just those chunks (`AUTO_RETRY_ROUNDS`) before reporting anything. Only then does the user see "Retry failed chunks", and completed chunks are kept.
+
+A job that starts on Gemini and runs out of quota halfway finishes on Groq; the Results page shows which provider produced it.
 
 Jobs run as asyncio tasks in the API process. Completed chunks survive restarts: on startup, unfinished jobs resume from the first incomplete chunk without re-billing completed ones. Failed chunks can be retried on their own. An identical request while the first is still running returns the running job rather than starting a duplicate.
 
@@ -100,12 +111,15 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `SECRET_KEY` | dev placeholder | HMAC key for anonymous history ids; 32+ chars required in production |
 | `DATABASE_URL` | `sqlite:///backend/content_transformer.db` | SQLite or Postgres; plain `postgres://` / `postgresql://` URLs (Neon, Supabase, Render) are accepted |
 | `CORS_ORIGINS` | localhost dev origins | Comma-separated allowed origins when the frontend is on another domain |
-| `AI_PROVIDER` | `openai` (`gemini` in `render.yaml`) | `openai`, `gemini` or `mock` |
+| `AI_PROVIDER` | `openai` (`gemini` in `render.yaml`) | `gemini`, `groq`, `openai` or `mock` |
 | `AI_MODEL` | | Optional model override for the primary provider |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-6-luna` | OpenAI credentials and model |
 | `OPENAI_REASONING_EFFORT` | | Optional `low` / `medium` / `high` for reasoning models |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini credentials and model |
-| `AI_ENABLE_FALLBACK` | `true` | Use the other provider when the primary fails |
+| `GROQ_API_KEY` / `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq credentials and model (OpenAI-compatible API) |
+| `GROQ_MAX_OUTPUT_TOKENS` | `4096` | Output cap per Groq call, to stay within free-tier tokens-per-minute |
+| `AI_ENABLE_FALLBACK` / `AI_FALLBACK_ORDER` | `true` / `gemini,groq,openai` | Move to the next provider when one fails |
+| `AUTO_RETRY_ROUNDS` / `AUTO_RETRY_DELAY_SECONDS` | `1` / `20` | Automatic retry of failed chunks before reporting failure |
 | `AI_CONTEXT_WINDOW` / `AI_MAX_OUTPUT_TOKENS` | `128000` / `16000` | Model limits used for token budgeting; set to your model's real limits |
 | `AI_TIMEOUT_SECONDS` / `AI_MAX_RETRIES` / `AI_MAX_CONCURRENCY` | `90` / `3` / `3` | Per-call timeout, retries, parallel calls |
 | `CHUNK_TARGET_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `2000` / `150` | Upper bound for chunk size and context overlap |
@@ -152,14 +166,14 @@ Interactive docs at `/docs` when `APP_ENV` is not production.
 ## Tests
 
 ```bash
-# Backend: 89 tests (mock provider + mocked HTTP for OpenAI/Gemini)
+# Backend: 98 tests (mock provider + mocked HTTP for OpenAI/Gemini)
 pytest
 
 # Same suite against PostgreSQL
 TEST_DATABASE_URL=postgresql://user@host/db pytest
 
 # Live provider tests (real, billable calls; skipped without keys)
-OPENAI_API_KEY=… GEMINI_API_KEY=… pytest -m live -s
+GEMINI_API_KEY=… GROQ_API_KEY=… OPENAI_API_KEY=… pytest -m live -s
 
 # Original TransformIQ regression checks
 python regression_check.py --skip-server
@@ -168,23 +182,26 @@ python regression_check.py --skip-server
 cd frontend && npm test && npm run build && npm run lint
 ```
 
-Covered: configuration validation, OpenAI and Gemini request/response handling, retries, 429 `Retry-After`, timeouts, fallback, incomplete outputs, empty responses; TXT / multi-page PDF / DOCX extraction including corrupted, password-protected, wrong-MIME, empty and oversized files; chunk coverage, sentence boundaries, heading paths, overlap; API validation, transform, history CRUD, client scoping, duplicate-job prevention, caching, export contents for all three formats, usage, rate limiting, the full upload → transform → history → export workflow; **5k, 10k, 25k and 50k-word documents** processed end to end with every chunk verified and the output reconstructed word for word, a 50k-word map-reduce summary, interrupted-job recovery, failed-chunk recovery without rebilling, output-limit splitting, and complete DOCX/PDF exports of a 25k-word result.
+Covered: configuration validation, OpenAI, Gemini and Groq request/response handling, the Gemini → Groq → OpenAI chain (quota, long rate-limit waits, bad keys, output limits, provider benching, and a job whose primary provider runs out of quota mid-document and finishes on the backup), retries, 429 `Retry-After`, timeouts, fallback, incomplete outputs, empty responses; TXT / multi-page PDF / DOCX extraction including corrupted, password-protected, wrong-MIME, empty and oversized files; chunk coverage, sentence boundaries, heading paths, overlap; API validation, transform, history CRUD, client scoping, duplicate-job prevention, caching, export contents for all three formats, usage, rate limiting, the full upload → transform → history → export workflow; **5k, 10k, 25k and 50k-word documents** processed end to end with every chunk verified and the output reconstructed word for word, a 50k-word map-reduce summary, interrupted-job recovery, failed-chunk recovery without rebilling, output-limit splitting, and complete DOCX/PDF exports of a 25k-word result.
 
 The large-document tests use a deterministic mock provider to prove the infrastructure. They do not prove AI output quality on 50k words; that needs a live run with a real key.
 
 ## Deployment (free)
 
-Everything runs on your own free accounts, so the app keeps working independently of any AI coding assistant or subscription. You need four free accounts: **GitHub** (code), **Google AI Studio** (Gemini key), **Neon** (database), and **Render** (hosting).
+Everything runs on your own free accounts, so the app keeps working independently of any AI coding assistant or subscription. You need these free accounts: **GitHub** (code), **Google AI Studio** (Gemini key), **Groq** (backup AI key), **Neon** (database) and **Render** (hosting). None needs a card for the free tier as of Dec 2026.
 
 ### 1. Gemini API key (free)
 Create a key at <https://aistudio.google.com/apikey>. No card is needed for the free tier.
 
-### 2. Neon Postgres (free)
+### 2. Groq API key (free, backup provider)
+Sign up at <https://console.groq.com>, open **API Keys**, create a key. When Gemini hits a limit, chunks continue on Groq automatically.
+
+### 3. Neon Postgres (free)
 Sign up at <https://neon.com>, create a project, and copy its connection string (`postgresql://…neon.tech/neondb?sslmode=require`). The app accepts it as-is.
 
-### 3. Render web service (free)
+### 4. Render web service (free)
 1. Render dashboard → **New → Blueprint** → connect this repository. Render reads `render.yaml`.
-2. Paste `GEMINI_API_KEY` and `DATABASE_URL` (Neon) when prompted. `SECRET_KEY` is generated. `OPENAI_API_KEY` is optional.
+2. Paste `GEMINI_API_KEY`, `GROQ_API_KEY` and `DATABASE_URL` (Neon) when prompted. `SECRET_KEY` is generated. `OPENAI_API_KEY` is optional.
 3. Apply. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
 
 The Docker image builds the React app and FastAPI serves it on the same origin, so there is no CORS or API-URL setup.
@@ -195,7 +212,8 @@ The Docker image builds the React app and FastAPI serves it on the same origin, 
 |---|---|---|
 | Render web service | Sleeps after 15 min without traffic; the next visit wakes it in about a minute. 750 instance hours a month (sleeping time is not counted). No persistent disk; the service may restart at any time. | First page load after a quiet period is slow. A running job keeps the service awake while the results page is open; if you close the tab and it sleeps, the job **resumes from the last finished chunk** the next time the app is opened. |
 | Neon Postgres | 1 GB storage, 100 compute-hours a month, compute sleeps after 5 min idle and wakes on the next query. Neon says it does not pause free projects for inactivity (data stays in storage). | History persists across restarts and long gaps between uses. 1 GB holds a very large number of transformations. |
-| Gemini API free tier | Free input and output for Flash models, with per-minute and per-day request limits (see your limits in AI Studio). **Google may use free-tier prompts and outputs to improve its products.** | Long documents are slower (2 parallel calls, automatic waits on rate limits). If the daily quota runs out, the job fails with a clear message and can be retried after the reset (midnight Pacific). Don't upload confidential documents on the free tier. |
+| Gemini API free tier | Free input and output for Flash models, with per-minute and per-day request limits (see your limits in AI Studio). **Google may use free-tier prompts and outputs to improve its products.** | Long documents are slower (2 parallel calls, automatic waits). When the quota runs out, chunks move to Groq automatically. Don't upload confidential documents on the free tier. |
+| Groq free tier | Free, with per-model limits on requests and tokens per minute and per day (see console.groq.com/settings/limits). | Used as the backup; each call is capped at 4,096 output tokens to fit the per-minute token limit. If both Gemini and Groq quotas are spent, the job pauses with "Retry failed chunks" and keeps its progress. |
 
 Policies change; check each provider's current terms. To remove the slow first load you can upgrade the Render instance; nothing else in the app changes.
 
@@ -205,7 +223,7 @@ Policies change; check each provider's current terms. To remove the slow first l
   ```bash
   docker build -t content-transformer .
   docker run -p 8000:8000 -v ct-data:/data \
-    -e SECRET_KEY="$(openssl rand -hex 32)" -e AI_PROVIDER=gemini -e GEMINI_API_KEY=… content-transformer
+    -e SECRET_KEY="$(openssl rand -hex 32)" -e AI_PROVIDER=gemini -e GEMINI_API_KEY=… -e GROQ_API_KEY=… content-transformer
   ```
   Without `DATABASE_URL` it uses SQLite at `/data` (mount a volume to keep it).
 - **Frontend on Vercel:** Vercel can't run the background jobs, so keep the backend on Render. In Vercel set the root directory to `frontend` and `VITE_API_BASE_URL=https://<backend-host>`, and on the backend set `CORS_ORIGINS=https://<vercel-domain>`. `frontend/vercel.json` handles SPA routing.

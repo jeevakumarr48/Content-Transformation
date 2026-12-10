@@ -17,8 +17,11 @@ APP_VERSION = "2.0.0"
 # code change.
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_FALLBACK_ORDER = ("gemini", "groq", "openai")
 
-VALID_PROVIDERS = ("openai", "gemini", "mock")
+VALID_PROVIDERS = ("openai", "gemini", "groq", "mock")
+REAL_PROVIDERS = ("openai", "gemini", "groq")
 
 
 class ConfigError(ValueError):
@@ -80,7 +83,14 @@ class Settings:
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    groq_api_key: str = ""
+    groq_model: str = DEFAULT_GROQ_MODEL
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_max_output_tokens: int = 4_096
     enable_fallback: bool = True
+    fallback_order: tuple = DEFAULT_FALLBACK_ORDER
+    auto_retry_delay_s: float = 20.0
+    auto_retry_rounds: int = 1
 
     # Model limits (tokens). Configurable because providers change them.
     context_window: int = 128_000
@@ -119,13 +129,15 @@ class Settings:
             return self.openai_model
         if provider == "gemini":
             return self.gemini_model
+        if provider == "groq":
+            return self.groq_model
         return "mock-echo-1"
 
     def provider_order(self) -> list[str]:
         """Primary first, then the configured fallback (if any)."""
         order = [self.ai_provider]
         if self.enable_fallback and self.ai_provider != "mock":
-            for name in ("openai", "gemini"):
+            for name in self.fallback_order:
                 if name not in order and self.has_key(name):
                     order.append(name)
         return order
@@ -135,6 +147,8 @@ class Settings:
             return bool(self.openai_api_key)
         if provider == "gemini":
             return bool(self.gemini_api_key)
+        if provider == "groq":
+            return bool(self.groq_api_key)
         return provider == "mock"
 
     def usable_providers(self) -> list[str]:
@@ -143,7 +157,7 @@ class Settings:
     def public_summary(self) -> dict:
         """Safe to return to the browser: no keys, no URLs with credentials."""
         providers = []
-        for name in ("openai", "gemini"):
+        for name in REAL_PROVIDERS:
             providers.append({
                 "name": name,
                 "configured": self.has_key(name),
@@ -158,6 +172,7 @@ class Settings:
             "environment": self.app_env,
             "primary_provider": self.ai_provider,
             "fallback_enabled": self.enable_fallback,
+            "fallback_order": [p for p in self.provider_order()],
             "providers": providers,
             "mock_provider_active": self.ai_provider == "mock",
             "limits": {
@@ -200,7 +215,19 @@ def load_settings() -> Settings:
     s.gemini_api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     s.gemini_model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     s.gemini_base_url = (os.getenv("GEMINI_BASE_URL") or s.gemini_base_url).rstrip("/")
+    s.groq_api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    s.groq_model = (os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
+    s.groq_base_url = (os.getenv("GROQ_BASE_URL") or s.groq_base_url).rstrip("/")
+    s.groq_max_output_tokens = _int("GROQ_MAX_OUTPUT_TOKENS", 4_096, minimum=256)
     s.enable_fallback = _bool("AI_ENABLE_FALLBACK", True)
+    raw_order = [p.strip().lower() for p in (os.getenv("AI_FALLBACK_ORDER") or "").split(",") if p.strip()]
+    if raw_order:
+        bad = [p for p in raw_order if p not in REAL_PROVIDERS]
+        if bad:
+            raise ConfigError(f"AI_FALLBACK_ORDER has unknown providers: {', '.join(bad)}")
+        s.fallback_order = tuple(raw_order)
+    s.auto_retry_delay_s = _float("AUTO_RETRY_DELAY_SECONDS", 20.0)
+    s.auto_retry_rounds = _int("AUTO_RETRY_ROUNDS", 1, minimum=0, maximum=5)
 
     s.context_window = _int("AI_CONTEXT_WINDOW", 128_000, minimum=4_000)
     s.max_output_tokens = _int("AI_MAX_OUTPUT_TOKENS", 16_000, minimum=512)
@@ -226,8 +253,8 @@ def load_settings() -> Settings:
     if s.is_production:
         if len(s.secret_key) < 32:
             raise ConfigError("SECRET_KEY must be set to at least 32 characters in production")
-        if not (s.openai_api_key or s.gemini_api_key):
-            raise ConfigError("Production needs OPENAI_API_KEY or GEMINI_API_KEY")
+        if not (s.openai_api_key or s.gemini_api_key or s.groq_api_key):
+            raise ConfigError("Production needs at least one of GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY")
         if any(o == "*" for o in s.cors_origins):
             raise ConfigError("CORS_ORIGINS may not contain '*' in production")
     else:
@@ -239,10 +266,10 @@ def load_settings() -> Settings:
         s.warnings.append("Using SQLite in production: history is only kept if the database file is on a persistent disk. "
                           "On hosts with an ephemeral filesystem (e.g. Render free), set DATABASE_URL to a Postgres database.")
     if s.ai_provider != "mock" and not s.has_key(s.ai_provider):
-        other = "gemini" if s.ai_provider == "openai" else "openai"
-        if s.has_key(other) and s.enable_fallback:
+        others = [p for p in s.fallback_order if p != s.ai_provider and s.has_key(p)]
+        if others and s.enable_fallback:
             s.warnings.append(
-                f"AI_PROVIDER={s.ai_provider} has no API key; requests will use {other} instead.")
+                f"AI_PROVIDER={s.ai_provider} has no API key; requests will use {others[0]} instead.")
         else:
             s.warnings.append(
                 f"No API key for AI_PROVIDER={s.ai_provider}. Transformations will fail until "

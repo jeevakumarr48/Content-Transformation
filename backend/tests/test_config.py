@@ -28,7 +28,7 @@ def test_production_requires_secret_key(monkeypatch):
 
 
 def test_production_requires_an_ai_key(monkeypatch):
-    with pytest.raises(ConfigError, match="OPENAI_API_KEY or GEMINI_API_KEY"):
+    with pytest.raises(ConfigError, match="GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY"):
         _load(monkeypatch, APP_ENV="production", SECRET_KEY="x" * 40)
 
 

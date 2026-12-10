@@ -1,6 +1,6 @@
 """Real provider integration tests. Skipped unless API keys are present.
 
-Run:  OPENAI_API_KEY=... GEMINI_API_KEY=... pytest backend/tests/test_live_providers.py -s
+Run:  GEMINI_API_KEY=... GROQ_API_KEY=... OPENAI_API_KEY=... pytest backend/tests/test_live_providers.py -s
 These make real, billable API calls (a few thousand tokens in total).
 """
 import asyncio
@@ -28,7 +28,7 @@ def _live_settings(monkeypatch, provider):
 
 
 @pytest.mark.live
-@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openai"])
 def test_live_transformation(monkeypatch, provider):
     settings = _live_settings(monkeypatch, provider)
     router = ProviderRouter(settings)

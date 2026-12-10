@@ -87,7 +87,7 @@ export default function Layout() {
           {health?.config.mock_provider_active && (
             <div className="mb-4"><Banner tone="warn">
               Development mock provider is active. Outputs echo the input and are <strong>not AI-generated</strong>.
-              Set OPENAI_API_KEY or GEMINI_API_KEY and AI_PROVIDER on the server for real transformations.
+              Set GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY and AI_PROVIDER on the server for real transformations.
             </Banner></div>
           )}
           <div className="fade-in"><Outlet /></div>

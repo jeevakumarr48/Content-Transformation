@@ -12,6 +12,7 @@ os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("AI_PROVIDER", "mock")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-test-secret-key-0000")
 os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "0")
+os.environ.setdefault("AUTO_RETRY_DELAY_SECONDS", "0.01")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if ROOT not in sys.path:
