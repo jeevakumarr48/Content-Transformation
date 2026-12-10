@@ -1,28 +1,31 @@
-# Render Blueprint: one web service (API + frontend) with a persistent disk for SQLite.
-# Dashboard -> New -> Blueprint -> pick this repository. Fill in the "sync: false" values when prompted.
+# Render Blueprint — free plan. One web service serves the API and the frontend.
+# History lives in an external free Postgres (Neon) because free Render services
+# have no persistent disk. Dashboard -> New -> Blueprint -> pick this repository,
+# then fill in the "sync: false" values when prompted.
 services:
   - type: web
     name: content-transformer
     runtime: docker
-    plan: starter            # persistent disks require a paid instance type
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: data
-      mountPath: /data
-      sizeGB: 1
     envVars:
       - key: APP_ENV
         value: production
       - key: SECRET_KEY
         generateValue: true
+      - key: DATABASE_URL          # Neon connection string, e.g. postgresql://user:pass@ep-xxx.neon.tech/neondb?sslmode=require
+        sync: false
       - key: AI_PROVIDER
-        value: openai
-      - key: OPENAI_API_KEY
+        value: gemini
+      - key: GEMINI_API_KEY        # free key from https://aistudio.google.com/apikey
         sync: false
-      - key: GEMINI_API_KEY
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: OPENAI_API_KEY        # optional, paid; used as fallback when set
         sync: false
-      - key: DATABASE_URL
-        value: sqlite:////data/content_transformer.db
-      - key: CORS_ORIGINS
-        sync: false            # e.g. https://content-transformer-psi.vercel.app (only needed if the Vercel frontend is used)
+      # Free Gemini keys have low per-minute limits: fewer parallel calls, more patient retries.
+      - key: AI_MAX_CONCURRENCY
+        value: "2"
+      - key: AI_MAX_RETRIES
+        value: "5"

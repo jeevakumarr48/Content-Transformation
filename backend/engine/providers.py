@@ -91,6 +91,17 @@ def _http_error(provider: str, response: httpx.Response) -> ProviderError:
         detail = response.text[:200]
     detail = _scrub(detail or "")
     retryable = status in (408, 409, 425, 429) or status >= 500
+    retry_after = _retry_after(response)
+    if status == 429:
+        raw = response.text[:4000]
+        # Gemini puts the wait in the body: "retryDelay": "17s"
+        delay = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', raw)
+        if delay and retry_after is None:
+            retry_after = float(delay.group(1))
+        # A spent daily quota will not recover by retrying.
+        if re.search(r"PerDay|per day|insufficient_quota|exceeded your current quota", raw, re.I) and not delay:
+            return ProviderError(f"{provider}: HTTP 429 — quota exhausted for now (daily or account quota). {detail}".strip(),
+                                 provider=provider, status=status, retryable=False)
     hint = {
         401: "authentication failed (check the API key)",
         403: "access denied for this key or model",
@@ -98,7 +109,7 @@ def _http_error(provider: str, response: httpx.Response) -> ProviderError:
         429: "rate limit or quota exceeded",
     }.get(status, "request failed")
     return ProviderError(f"{provider}: HTTP {status} — {hint}. {detail}".strip(), provider=provider,
-                         status=status, retryable=retryable, retry_after=_retry_after(response))
+                         status=status, retryable=retryable, retry_after=retry_after)
 
 
 # --------------------------------------------------------------------------- providers

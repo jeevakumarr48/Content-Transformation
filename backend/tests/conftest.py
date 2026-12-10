@@ -35,7 +35,14 @@ def make_state(tmp_path, **env):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    store = Store(f"sqlite:///{tmp_path}/test.db")
+    pg = os.getenv("TEST_DATABASE_URL")
+    if pg:  # run the suite against PostgreSQL: fresh schema per test
+        from backend.engine.store import metadata
+        store = Store(pg)
+        metadata.drop_all(store.engine)
+        metadata.create_all(store.engine)
+    else:
+        store = Store(f"sqlite:///{tmp_path}/test.db")
     state = build_state(settings, store)
     state.router.backoff_base = 0.001
     return state

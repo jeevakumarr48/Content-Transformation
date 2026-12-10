@@ -68,3 +68,15 @@ def test_public_summary_never_contains_keys(monkeypatch):
               SECRET_KEY="y" * 40)
     dumped = str(s.public_summary())
     assert "supersecret" not in dumped and "SecretGemini" not in dumped and "yyyy" not in dumped
+
+
+def test_production_sqlite_warns_about_persistence(monkeypatch):
+    s = _load(monkeypatch, APP_ENV="production", SECRET_KEY="x" * 40, GEMINI_API_KEY="g", AI_PROVIDER="gemini")
+    assert any("persistent disk" in w for w in s.warnings)
+
+
+def test_postgres_urls_are_normalised():
+    from backend.engine.store import normalise_database_url
+    assert normalise_database_url("postgres://u:p@h/db?sslmode=require") == "postgresql+psycopg://u:p@h/db?sslmode=require"
+    assert normalise_database_url("postgresql://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
+    assert normalise_database_url("sqlite:///x.db") == "sqlite:///x.db"

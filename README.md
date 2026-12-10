@@ -4,7 +4,7 @@ AI-powered content transformation: paste text or upload a TXT, PDF or DOCX file,
 
 - **Frontend:** React 19, Vite, TypeScript, Tailwind CSS 4, React Router
 - **Backend:** FastAPI (Python 3.12+), SQLAlchemy Core (SQLite by default, PostgreSQL-ready)
-- **AI providers:** OpenAI (Responses API, preferred) and Google Gemini (secondary), with automatic fallback
+- **AI providers:** Google Gemini (free tier, default for the free deployment) and OpenAI (Responses API), with automatic fallback
 
 ---
 
@@ -98,9 +98,9 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 |---|---|---|
 | `APP_ENV` | `development` | `production` enforces `SECRET_KEY`, an AI key, no mock provider and no `*` CORS |
 | `SECRET_KEY` | dev placeholder | HMAC key for anonymous history ids; 32+ chars required in production |
-| `DATABASE_URL` | `sqlite:///backend/content_transformer.db` | Any SQLAlchemy URL, e.g. `postgresql+psycopg://…` (install `psycopg[binary]`) |
+| `DATABASE_URL` | `sqlite:///backend/content_transformer.db` | SQLite or Postgres; plain `postgres://` / `postgresql://` URLs (Neon, Supabase, Render) are accepted |
 | `CORS_ORIGINS` | localhost dev origins | Comma-separated allowed origins when the frontend is on another domain |
-| `AI_PROVIDER` | `openai` | `openai`, `gemini` or `mock` |
+| `AI_PROVIDER` | `openai` (`gemini` in `render.yaml`) | `openai`, `gemini` or `mock` |
 | `AI_MODEL` | | Optional model override for the primary provider |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-6-luna` | OpenAI credentials and model |
 | `OPENAI_REASONING_EFFORT` | | Optional `low` / `medium` / `high` for reasoning models |
@@ -152,8 +152,11 @@ Interactive docs at `/docs` when `APP_ENV` is not production.
 ## Tests
 
 ```bash
-# Backend: 85 tests (mock provider + mocked HTTP for OpenAI/Gemini)
+# Backend: 89 tests (mock provider + mocked HTTP for OpenAI/Gemini)
 pytest
+
+# Same suite against PostgreSQL
+TEST_DATABASE_URL=postgresql://user@host/db pytest
 
 # Live provider tests (real, billable calls; skipped without keys)
 OPENAI_API_KEY=… GEMINI_API_KEY=… pytest -m live -s
@@ -169,37 +172,47 @@ Covered: configuration validation, OpenAI and Gemini request/response handling, 
 
 The large-document tests use a deterministic mock provider to prove the infrastructure. They do not prove AI output quality on 50k words; that needs a live run with a real key.
 
-## Deployment
+## Deployment (free)
 
-The frontend and backend can ship as **one service** (recommended): the Docker image builds the React app and FastAPI serves it on the same origin, so there is no CORS or API-URL configuration.
+Everything runs on your own free accounts, so the app keeps working independently of any AI coding assistant or subscription. You need four free accounts: **GitHub** (code), **Google AI Studio** (Gemini key), **Neon** (database), and **Render** (hosting).
 
-### Render (backend + frontend, persistent SQLite)
+### 1. Gemini API key (free)
+Create a key at <https://aistudio.google.com/apikey>. No card is needed for the free tier.
 
-1. Render dashboard → New → Blueprint → select this repository (`render.yaml`).
-2. Enter `OPENAI_API_KEY` and/or `GEMINI_API_KEY` when prompted (`SECRET_KEY` is generated).
-3. Deploy. `/api/health` is the health check; the app is served at the service URL.
+### 2. Neon Postgres (free)
+Sign up at <https://neon.com>, create a project, and copy its connection string (`postgresql://…neon.tech/neondb?sslmode=require`). The app accepts it as-is.
 
-A persistent disk (`/data`) keeps the SQLite database across deploys; it requires a paid instance. For PostgreSQL instead, set `DATABASE_URL` and add `psycopg[binary]` to `backend/requirements.txt`.
+### 3. Render web service (free)
+1. Render dashboard → **New → Blueprint** → connect this repository. Render reads `render.yaml`.
+2. Paste `GEMINI_API_KEY` and `DATABASE_URL` (Neon) when prompted. `SECRET_KEY` is generated. `OPENAI_API_KEY` is optional.
+3. Apply. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
 
-### Any Docker host
+The Docker image builds the React app and FastAPI serves it on the same origin, so there is no CORS or API-URL setup.
 
-```bash
-docker build -t content-transformer .
-docker run -p 8000:8000 -v ct-data:/data \
-  -e SECRET_KEY="$(openssl rand -hex 32)" -e OPENAI_API_KEY=… -e GEMINI_API_KEY=… content-transformer
-```
+### What the free tiers mean in practice
 
-### Keeping the frontend on Vercel
+| Service | Free-tier behaviour (checked Dec 2026) | Effect on the app |
+|---|---|---|
+| Render web service | Sleeps after 15 min without traffic; the next visit wakes it in about a minute. 750 instance hours a month (sleeping time is not counted). No persistent disk; the service may restart at any time. | First page load after a quiet period is slow. A running job keeps the service awake while the results page is open; if you close the tab and it sleeps, the job **resumes from the last finished chunk** the next time the app is opened. |
+| Neon Postgres | 1 GB storage, 100 compute-hours a month, compute sleeps after 5 min idle and wakes on the next query. Neon says it does not pause free projects for inactivity (data stays in storage). | History persists across restarts and long gaps between uses. 1 GB holds a very large number of transformations. |
+| Gemini API free tier | Free input and output for Flash models, with per-minute and per-day request limits (see your limits in AI Studio). **Google may use free-tier prompts and outputs to improve its products.** | Long documents are slower (2 parallel calls, automatic waits on rate limits). If the daily quota runs out, the job fails with a clear message and can be retried after the reset (midnight Pacific). Don't upload confidential documents on the free tier. |
 
-Vercel hosts static files and short-lived functions, which do not suit background jobs, long documents or a writable database, so the backend must run elsewhere (Render above). Then:
+Policies change; check each provider's current terms. To remove the slow first load you can upgrade the Render instance; nothing else in the app changes.
 
-1. In the Vercel project, set the root directory to `frontend` and add `VITE_API_BASE_URL=https://<your-backend-host>`.
-2. On the backend, set `CORS_ORIGINS=https://<your-vercel-domain>`.
-3. Redeploy both. `frontend/vercel.json` handles SPA routing.
+### Other options
+
+- **Any Docker host:**
+  ```bash
+  docker build -t content-transformer .
+  docker run -p 8000:8000 -v ct-data:/data \
+    -e SECRET_KEY="$(openssl rand -hex 32)" -e AI_PROVIDER=gemini -e GEMINI_API_KEY=… content-transformer
+  ```
+  Without `DATABASE_URL` it uses SQLite at `/data` (mount a volume to keep it).
+- **Frontend on Vercel:** Vercel can't run the background jobs, so keep the backend on Render. In Vercel set the root directory to `frontend` and `VITE_API_BASE_URL=https://<backend-host>`, and on the backend set `CORS_ORIGINS=https://<vercel-domain>`. `frontend/vercel.json` handles SPA routing.
 
 ### Scaling notes
 
-Background jobs run inside the API process, so run **one** worker per database (the Dockerfile does). For multiple instances, move the job runner to a queue (e.g. Celery/RQ/Arq with Redis) and use PostgreSQL; the job and chunk tables already hold all state needed to do that.
+Background jobs run inside the API process, so run **one** worker (the Dockerfile does). For multiple instances, move the job runner to a queue (e.g. Arq/RQ/Celery with Redis); the job and chunk tables already hold all the state needed.
 
 ## Security notes
 

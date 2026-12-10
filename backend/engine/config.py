@@ -235,6 +235,9 @@ def load_settings() -> Settings:
             s.secret_key = "dev-only-insecure-secret-key-change-me"
             s.warnings.append("SECRET_KEY is not set; using an insecure development key.")
 
+    if s.is_production and (not s.database_url or s.database_url.startswith("sqlite")):
+        s.warnings.append("Using SQLite in production: history is only kept if the database file is on a persistent disk. "
+                          "On hosts with an ephemeral filesystem (e.g. Render free), set DATABASE_URL to a Postgres database.")
     if s.ai_provider != "mock" and not s.has_key(s.ai_provider):
         other = "gemini" if s.ai_provider == "openai" else "openai"
         if s.has_key(other) and s.enable_fallback:

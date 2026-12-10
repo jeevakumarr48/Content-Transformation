@@ -104,10 +104,19 @@ def _default_url() -> str:
     return f"sqlite:///{path}"
 
 
+def normalise_database_url(url: str) -> str:
+    """Accept the plain postgres:// URLs that Neon, Render and Supabase hand out."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
 class Store:
     def __init__(self, url: str | None = None):
-        self.url = url or _default_url()
-        kwargs: dict = {"future": True, "pool_pre_ping": True}
+        self.url = normalise_database_url(url or _default_url())
+        # pool_pre_ping + recycle: serverless Postgres (e.g. Neon) closes idle connections.
+        kwargs: dict = {"future": True, "pool_pre_ping": True, "pool_recycle": 280}
         if self.url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         self.engine: Engine = create_engine(self.url, **kwargs)

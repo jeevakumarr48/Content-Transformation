@@ -156,3 +156,32 @@ def test_clean_model_output_strips_wrappers():
     assert P.clean_model_output("Here is the rewritten text:\n\nBody.") == "Body."
     assert P.clean_model_output("<text_to_transform>Body</text_to_transform>") == "Body"
     assert P.parse_json_object('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_gemini_retry_delay_in_body_is_honoured(settings, monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, json={"error": {"code": 429, "message": "Resource exhausted", "details": [
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0s"}]}})
+        return gemini_ok()
+    install_transport(monkeypatch, handler)
+    monkeypatch.setattr(settings, "ai_provider", "gemini")
+    result = run(P.ProviderRouter(settings).generate("s", "u", 100))
+    assert result.provider == "gemini" and calls["n"] == 2
+
+
+def test_exhausted_daily_quota_is_not_retried_but_falls_back(settings, monkeypatch):
+    calls = {"gemini": 0}
+
+    def handler(request):
+        if "googleapis" in str(request.url):
+            calls["gemini"] += 1
+            return httpx.Response(429, json={"error": {"message": "Quota exceeded for metric generate_content_free_tier_requests, quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier"}})
+        return openai_ok()
+    install_transport(monkeypatch, handler)
+    monkeypatch.setattr(settings, "ai_provider", "gemini")
+    result = run(P.ProviderRouter(settings).generate("s", "u", 100))
+    assert calls["gemini"] == 1 and result.provider == "openai" and result.fallback_used
