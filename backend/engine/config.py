@@ -1,0 +1,258 @@
+"""Server-side configuration and environment validation.
+
+All secrets are read from the environment only. Nothing in this module is ever
+sent to the client except through `Settings.public_summary()`, which strips
+credentials.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+APP_VERSION = "2.0.0"
+
+# Defaults are current model families at the time of writing (Dec 2026). They are
+# only defaults: set AI_MODEL / OPENAI_MODEL / GEMINI_MODEL to override without a
+# code change.
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
+VALID_PROVIDERS = ("openai", "gemini", "mock")
+
+
+class ConfigError(ValueError):
+    """Raised when the environment is invalid for the requested APP_ENV."""
+
+
+def _int(name: str, default: int, minimum: int | None = None, maximum: int | None = None) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{name} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{name} must be <= {maximum}")
+    return value
+
+
+def _float(name: str, default: float, minimum: float = 0.0) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if value < minimum:
+        raise ConfigError(f"{name} must be >= {minimum}")
+    return value
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
+
+
+@dataclass
+class Settings:
+    app_env: str = "development"
+    secret_key: str = ""
+    database_url: str = ""
+    cors_origins: list[str] = field(default_factory=list)
+
+    ai_provider: str = "openai"
+    ai_model: str = ""
+    openai_api_key: str = ""
+    openai_model: str = DEFAULT_OPENAI_MODEL
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_reasoning_effort: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    enable_fallback: bool = True
+
+    # Model limits (tokens). Configurable because providers change them.
+    context_window: int = 128_000
+    max_output_tokens: int = 16_000
+
+    request_timeout_s: float = 90.0
+    max_retries: int = 3
+    max_concurrency: int = 3
+    chunk_target_tokens: int = 2_000
+    chunk_overlap_tokens: int = 150
+
+    max_input_words: int = 250_000
+    max_chunks_per_job: int = 600
+    max_upload_mb: int = 25
+    sync_wait_s: float = 0.0
+
+    rate_limit_per_minute: int = 30
+    price_input_per_1m: float = 0.0
+    price_output_per_1m: float = 0.0
+
+    warnings: list[str] = field(default_factory=list)
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    def model_for(self, provider: str) -> str:
+        if provider == self.ai_provider and self.ai_model:
+            return self.ai_model
+        if provider == "openai":
+            return self.openai_model
+        if provider == "gemini":
+            return self.gemini_model
+        return "mock-echo-1"
+
+    def provider_order(self) -> list[str]:
+        """Primary first, then the configured fallback (if any)."""
+        order = [self.ai_provider]
+        if self.enable_fallback and self.ai_provider != "mock":
+            for name in ("openai", "gemini"):
+                if name not in order and self.has_key(name):
+                    order.append(name)
+        return order
+
+    def has_key(self, provider: str) -> bool:
+        if provider == "openai":
+            return bool(self.openai_api_key)
+        if provider == "gemini":
+            return bool(self.gemini_api_key)
+        return provider == "mock"
+
+    def usable_providers(self) -> list[str]:
+        return [p for p in self.provider_order() if self.has_key(p)]
+
+    def public_summary(self) -> dict:
+        """Safe to return to the browser: no keys, no URLs with credentials."""
+        providers = []
+        for name in ("openai", "gemini"):
+            providers.append({
+                "name": name,
+                "configured": self.has_key(name),
+                "model": self.model_for(name),
+                "primary": self.ai_provider == name,
+                "in_fallback_chain": name in self.provider_order(),
+            })
+        if self.ai_provider == "mock":
+            providers.append({"name": "mock", "configured": True, "model": "mock-echo-1",
+                              "primary": True, "in_fallback_chain": True})
+        return {
+            "environment": self.app_env,
+            "primary_provider": self.ai_provider,
+            "fallback_enabled": self.enable_fallback,
+            "providers": providers,
+            "mock_provider_active": self.ai_provider == "mock",
+            "limits": {
+                "max_input_words": self.max_input_words,
+                "max_upload_mb": self.max_upload_mb,
+                "max_chunks_per_job": self.max_chunks_per_job,
+                "context_window_tokens": self.context_window,
+                "max_output_tokens": self.max_output_tokens,
+                "chunk_target_tokens": self.chunk_target_tokens,
+                "max_concurrency": self.max_concurrency,
+                "request_timeout_s": self.request_timeout_s,
+                "max_retries": self.max_retries,
+            },
+            "pricing_configured": bool(self.price_input_per_1m or self.price_output_per_1m),
+            "warnings": list(self.warnings),
+        }
+
+
+def load_settings() -> Settings:
+    """Read and validate the environment. Raises ConfigError on fatal problems."""
+    s = Settings()
+    s.app_env = (os.getenv("APP_ENV") or "development").strip().lower()
+    if s.app_env not in ("development", "production", "test"):
+        raise ConfigError("APP_ENV must be development, production or test")
+
+    s.secret_key = os.getenv("SECRET_KEY", "")
+    s.database_url = os.getenv("DATABASE_URL", "").strip()
+    origins = os.getenv("CORS_ORIGINS") or os.getenv("FRONTEND_ORIGINS") or \
+        "http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173"
+    s.cors_origins = [o.strip().rstrip("/") for o in origins.split(",") if o.strip()]
+
+    s.ai_provider = (os.getenv("AI_PROVIDER") or "openai").strip().lower()
+    if s.ai_provider not in VALID_PROVIDERS:
+        raise ConfigError(f"AI_PROVIDER must be one of {', '.join(VALID_PROVIDERS)}")
+    s.ai_model = (os.getenv("AI_MODEL") or "").strip()
+    s.openai_api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    s.openai_model = (os.getenv("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
+    s.openai_base_url = (os.getenv("OPENAI_BASE_URL") or s.openai_base_url).rstrip("/")
+    s.openai_reasoning_effort = (os.getenv("OPENAI_REASONING_EFFORT") or "").strip().lower()
+    s.gemini_api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    s.gemini_model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    s.gemini_base_url = (os.getenv("GEMINI_BASE_URL") or s.gemini_base_url).rstrip("/")
+    s.enable_fallback = _bool("AI_ENABLE_FALLBACK", True)
+
+    s.context_window = _int("AI_CONTEXT_WINDOW", 128_000, minimum=4_000)
+    s.max_output_tokens = _int("AI_MAX_OUTPUT_TOKENS", 16_000, minimum=512)
+    s.request_timeout_s = _float("AI_TIMEOUT_SECONDS", 90.0, minimum=1.0)
+    s.max_retries = _int("AI_MAX_RETRIES", 3, minimum=0, maximum=8)
+    s.max_concurrency = _int("AI_MAX_CONCURRENCY", 3, minimum=1, maximum=32)
+    s.chunk_target_tokens = _int("CHUNK_TARGET_TOKENS", 2_000, minimum=200)
+    s.chunk_overlap_tokens = _int("CHUNK_OVERLAP_TOKENS", 150, minimum=0, maximum=2_000)
+    s.max_input_words = _int("MAX_INPUT_WORDS", 250_000, minimum=100)
+    s.max_chunks_per_job = _int("MAX_CHUNKS_PER_JOB", 600, minimum=1)
+    s.max_upload_mb = _int("MAX_UPLOAD_MB", 25, minimum=1, maximum=500)
+    s.sync_wait_s = _float("TRANSFORM_SYNC_WAIT_SECONDS", 0.0)
+    s.rate_limit_per_minute = _int("RATE_LIMIT_PER_MINUTE", 30, minimum=0)
+    s.price_input_per_1m = _float("AI_PRICE_INPUT_PER_1M", 0.0)
+    s.price_output_per_1m = _float("AI_PRICE_OUTPUT_PER_1M", 0.0)
+
+    if s.max_output_tokens >= s.context_window:
+        raise ConfigError("AI_MAX_OUTPUT_TOKENS must be smaller than AI_CONTEXT_WINDOW")
+
+    # ---- environment-specific validation
+    if s.ai_provider == "mock" and s.is_production:
+        raise ConfigError("AI_PROVIDER=mock is not allowed when APP_ENV=production")
+    if s.is_production:
+        if len(s.secret_key) < 32:
+            raise ConfigError("SECRET_KEY must be set to at least 32 characters in production")
+        if not (s.openai_api_key or s.gemini_api_key):
+            raise ConfigError("Production needs OPENAI_API_KEY or GEMINI_API_KEY")
+        if any(o == "*" for o in s.cors_origins):
+            raise ConfigError("CORS_ORIGINS may not contain '*' in production")
+    else:
+        if not s.secret_key:
+            s.secret_key = "dev-only-insecure-secret-key-change-me"
+            s.warnings.append("SECRET_KEY is not set; using an insecure development key.")
+
+    if s.ai_provider != "mock" and not s.has_key(s.ai_provider):
+        other = "gemini" if s.ai_provider == "openai" else "openai"
+        if s.has_key(other) and s.enable_fallback:
+            s.warnings.append(
+                f"AI_PROVIDER={s.ai_provider} has no API key; requests will use {other} instead.")
+        else:
+            s.warnings.append(
+                f"No API key for AI_PROVIDER={s.ai_provider}. Transformations will fail until "
+                f"{s.ai_provider.upper()}_API_KEY is set.")
+    if s.ai_provider == "mock":
+        s.warnings.append("Mock provider is active: outputs are deterministic test text, not AI-generated.")
+    return s
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return load_settings()
+
+
+def reset_settings_cache() -> None:
+    get_settings.cache_clear()

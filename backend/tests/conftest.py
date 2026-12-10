@@ -1,0 +1,66 @@
+"""Shared fixtures. Tests use the deterministic mock provider and a temporary database.
+
+The mock provider is for infrastructure tests only; live provider calls are in
+test_live_providers.py and run only when real API keys are present.
+"""
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("AI_PROVIDER", "mock")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-test-secret-key-0000")
+os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "0")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from backend.engine import build_state  # noqa: E402
+from backend.engine.config import load_settings  # noqa: E402
+from backend.engine.store import Store  # noqa: E402
+
+
+def make_state(tmp_path, **env):
+    old = {}
+    for key, value in env.items():
+        old[key] = os.environ.get(key)
+        os.environ[key] = str(value)
+    try:
+        settings = load_settings()
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    store = Store(f"sqlite:///{tmp_path}/test.db")
+    state = build_state(settings, store)
+    state.router.backoff_base = 0.001
+    return state
+
+
+@pytest.fixture
+def state(tmp_path):
+    return make_state(tmp_path)
+
+
+@pytest.fixture
+def mock(state):
+    return state.router.providers["mock"]
+
+
+@pytest.fixture
+def client(state):
+    from fastapi.testclient import TestClient
+    from backend import main
+    from backend.engine import api as api_module
+    api_module.limiter.hits.clear()
+    previous = main.app.state.ct
+    main.app.state.ct = state
+    main.engine_state = state
+    with TestClient(main.app, headers={"X-Client-Id": "test-client-0000000001"}) as c:
+        yield c
+    main.app.state.ct = previous
+    main.engine_state = previous
