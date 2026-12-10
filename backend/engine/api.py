@@ -309,9 +309,10 @@ async def cancel_job(job_id: str, request: Request, x_client_id: str | None = He
 @router.get("/history")
 async def history(request: Request, limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
                   mode: str | None = Query(None, max_length=32), q: str | None = Query(None, max_length=200),
+                  root: str | None = Query(None, max_length=36),
                   x_client_id: str | None = Header(default=None)):
     st = _state(request)
-    rows, total = st.store.list_jobs(client_hash(request, x_client_id), limit, offset, mode, q)
+    rows, total = st.store.list_jobs(client_hash(request, x_client_id), limit, offset, mode, q, root)
     return {"items": [_job_public(r) for r in rows], "total": total, "limit": limit, "offset": offset}
 
 
@@ -341,8 +342,8 @@ async def regenerate(job_id: str, body: RegenerateRequest, request: Request, x_c
     opts = json.loads(job["options"])
     root = job.get("parent_id") or job_id
     if body.variation:
-        siblings, _ = st.store.list_jobs(chash, limit=100)
-        opts["variation"] = 1 + sum(1 for s in siblings if s.get("parent_id") == root)
+        _, family = st.store.list_jobs(chash, limit=1, root=root)
+        opts["variation"] = family  # root + existing children -> next variation number
     else:
         opts["variation"] = 0
     try:

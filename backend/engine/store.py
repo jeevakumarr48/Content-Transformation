@@ -160,13 +160,15 @@ class Store:
         return dict(row) if row else None
 
     def list_jobs(self, client_hash: str, limit: int = 50, offset: int = 0, mode: str | None = None,
-                  search: str | None = None) -> tuple[list[dict], int]:
+                  search: str | None = None, root: str | None = None) -> tuple[list[dict], int]:
         cols = [c for c in jobs.c if c.name not in ("original_text", "generated_text", "edited_text", "doc_context", "quality")]
         preview_src = func.substr(jobs.c.original_text, 1, 220).label("original_preview")
         preview_out = func.substr(func.coalesce(jobs.c.edited_text, jobs.c.generated_text), 1, 220).label("output_preview")
         where = [jobs.c.client_hash == client_hash]
         if mode:
             where.append(jobs.c.mode == mode)
+        if root:
+            where.append((jobs.c.id == root) | (jobs.c.parent_id == root))
         if search:
             like = f"%{search.lower()}%"
             where.append(func.lower(jobs.c.original_text).like(like) | func.lower(func.coalesce(jobs.c.source_name, "")).like(like))

@@ -1,4 +1,4 @@
-const API_BASE = '/api';
+const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/$/, '') + '/api';
 
 async function request(url: string, options?: RequestInit) {
   const headers: Record<string, string> = { ...(options?.headers as Record<string, string> | undefined) };
@@ -48,7 +48,7 @@ export const api = {
     knowledge_level: string;
     tone: string;
     length?: 'short' | 'medium' | 'detailed';
-  }) => request('/transform', { method: 'POST', body: JSON.stringify(data) }),
+  }) => request('/legacy/transform', { method: 'POST', body: JSON.stringify(data) }),
 
   getTransformation: (id: number) => request(`/transform/${id}`),
 
@@ -86,7 +86,7 @@ export const api = {
     request('/projects', { method: 'POST', body: JSON.stringify({ name, source_id: sourceId }) }),
 
   exportContent: (content: string, format: string, filename: string, metadata?: any) =>
-    request('/export', {
+    request('/legacy/export', {
       method: 'POST',
       body: JSON.stringify({ content, format, filename, metadata }),
     }),
