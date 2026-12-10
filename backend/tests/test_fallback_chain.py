@@ -157,3 +157,92 @@ def test_mid_job_failover_completes_the_whole_document(chain_settings, tmp_path)
     used = {c["provider"] for c in chunks}
     assert used == {"gemini", "groq"} and job["fallback_used"]
     assert gemini.calls == 5, "after the quota error Gemini is benched, not retried for every chunk"
+
+
+def test_gemini_daily_quota_with_retry_delay_is_treated_as_exhausted(chain_settings, monkeypatch):
+    # Shape of a real free-tier 429: a PerDay quota id *and* a retryDelay.
+    body = {"error": {"code": 429, "message": "You exceeded your current quota, please check your plan and billing details.",
+                      "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                   "violations": [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                                                   "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+                                  {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "35s"}]}}
+    calls = route(monkeypatch, lambda r: httpx.Response(429, json=body), lambda r: groq_ok(), lambda r: openai_ok())
+    router = P.ProviderRouter(chain_settings)
+    assert asyncio.run(router.generate("s", "u", 500)).provider == "groq"
+    assert router.status()["gemini"]["reason"] == "quota exhausted"
+    assert calls["gemini"] == 1
+
+
+def test_overloaded_provider_is_benched_after_its_retries(chain_settings, monkeypatch):
+    busy = lambda r: httpx.Response(503, json={"error": {"message": "This model is currently experiencing high demand."}})
+    calls = route(monkeypatch, busy, lambda r: groq_ok(), lambda r: openai_ok())
+    router = P.ProviderRouter(chain_settings)
+    router.backoff_base = 0.001
+    assert asyncio.run(router.generate("s", "u", 500)).provider == "groq"
+    assert calls["gemini"] == 3  # 1 try + AI_MAX_RETRIES=2
+    for _ in range(3):
+        assert asyncio.run(router.generate("s", "u", 500)).provider == "groq"
+    assert calls["gemini"] == 3 and router.status()["gemini"]["reason"] == "overloaded"
+
+
+def test_gemini_3_gets_low_thinking_and_a_separate_thinking_allowance(chain_settings, monkeypatch):
+    seen = {}
+
+    def gemini(request):
+        seen["body"] = json.loads(request.content)
+        return gemini_ok()
+    route(monkeypatch, gemini, lambda r: groq_ok(), lambda r: openai_ok())
+    asyncio.run(P.ProviderRouter(chain_settings).generate("s", "u", 1_024))
+    config = seen["body"]["generationConfig"]
+    assert config["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert config["maxOutputTokens"] == 1_024 + chain_settings.gemini_thinking_allowance
+
+
+def test_gemini_max_tokens_from_thinking_falls_back(chain_settings, monkeypatch):
+    def thought_out(_):
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Short"}]}, "finishReason": "MAX_TOKENS"}],
+                                         "usageMetadata": {"thoughtsTokenCount": 983, "candidatesTokenCount": 37}})
+    route(monkeypatch, thought_out, lambda r: groq_ok(), lambda r: openai_ok())
+    assert asyncio.run(P.ProviderRouter(chain_settings).generate("s", "u", 500)).provider == "groq"
+
+
+def test_short_announced_rate_limits_do_not_use_up_retries(chain_settings, monkeypatch):
+    # Free-tier tokens-per-minute limits: several short 429s in a row, then success.
+    state = {"n": 0}
+
+    def groq(_):
+        state["n"] += 1
+        if state["n"] <= 5:  # more 429s than AI_MAX_RETRIES=2 allows
+            return httpx.Response(429, headers={"retry-after": "0.01"}, json={"error": {"message": "TPM limit"}})
+        return groq_ok()
+    monkeypatch.setenv("AI_PROVIDER", "groq")
+    monkeypatch.setenv("AI_ENABLE_FALLBACK", "false")
+    route(monkeypatch, lambda r: gemini_ok(), groq, lambda r: openai_ok())
+    result = asyncio.run(P.ProviderRouter(load_settings()).generate("s", "u", 500))
+    assert result.provider == "groq" and state["n"] == 6
+
+
+def test_rate_limited_provider_is_waited_for_when_the_rest_are_benched(chain_settings, monkeypatch):
+    # Gemini's daily quota is spent; Groq asks for a 16s pause. Waiting for Groq is the only way forward.
+    state = {"n": 0}
+
+    def groq(_):
+        state["n"] += 1
+        if state["n"] == 1:
+            return httpx.Response(429, headers={"retry-after": "16"}, json={"error": {"message": "TPM"}})
+        return groq_ok()
+    monkeypatch.setenv("AI_FALLBACK_ORDER", "gemini,groq")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    settings = load_settings()
+    calls = route(monkeypatch, quota_429, groq, lambda r: openai_ok())
+    router = P.ProviderRouter(settings)
+    router.LONG_WAIT_S = 15.0
+    slept = []
+
+    async def fake_sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(P.asyncio, "sleep", fake_sleep)
+    asyncio.run(router.generate("s", "u", 500))          # benches gemini (quota)
+    state["n"] = 0
+    result = asyncio.run(router.generate("s", "u", 500))
+    assert result.provider == "groq" and state["n"] == 2 and calls["gemini"] == 1

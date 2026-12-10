@@ -24,6 +24,10 @@ HEADING_RE = re.compile(r"^#{1,6}\s+\S", re.M)
 CONDENSING = {"summarize", "social", "email", "bullets", "notes"}
 
 
+def _num_key(number: str) -> str:
+    return number.replace(",", "")
+
+
 def _terms(text: str) -> Counter:
     words = re.findall(r"[A-Za-z][A-Za-z\-]{3,}", text.lower())
     return Counter(w for w in words if w not in STOPWORDS)
@@ -93,13 +97,16 @@ def assess(original: str, output: str, options: dict, *, total_chunks: int = 1, 
         src_numbers = sorted({n.rstrip(",.") for n in NUMBER_RE.findall(original)}, key=original.find)
         if src_numbers:
             out_numbers = {n.rstrip(",.") for n in NUMBER_RE.findall(output)}
-            missing = [n for n in src_numbers if n not in out_numbers]
+            # "1259" and "1,259" (or Indian "1,00,000") are the same figure: compare without separators.
+            src_keys = {_num_key(n) for n in src_numbers}
+            out_keys = {_num_key(n) for n in out_numbers}
+            missing = [n for n in src_numbers if _num_key(n) not in out_keys]
             kept_n = len(src_numbers) - len(missing)
             if mode in CONDENSING or strategy == "map_reduce":
                 status = "info" if missing else "pass"
             else:
                 status = "pass" if not missing else ("warn" if kept_n / len(src_numbers) >= 0.8 else "fail")
-            new_numbers = [n for n in out_numbers if n not in set(src_numbers)]
+            new_numbers = [n for n in out_numbers if _num_key(n) not in src_keys]
             detail = f"{kept_n} of {len(src_numbers)} figures from the source appear in the output."
             if missing:
                 detail += f" Missing: {', '.join(missing[:10])}{'…' if len(missing) > 10 else ''}."

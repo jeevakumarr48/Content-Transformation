@@ -116,6 +116,8 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-6-luna` | OpenAI credentials and model |
 | `OPENAI_REASONING_EFFORT` | | Optional `low` / `medium` / `high` for reasoning models |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini credentials and model |
+| `GEMINI_THINKING_LEVEL` | `low` | Thinking level for Gemini 3 models (`low`, `medium`, `high`, `minimal` where supported, or `off`) |
+| `GEMINI_THINKING_ALLOWANCE` | `4096` | Extra output tokens reserved for Gemini's thinking, on top of each call's output budget |
 | `GROQ_API_KEY` / `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq credentials and model (OpenAI-compatible API) |
 | `GROQ_MAX_OUTPUT_TOKENS` | `4096` | Output cap per Groq call, to stay within free-tier tokens-per-minute |
 | `AI_ENABLE_FALLBACK` / `AI_FALLBACK_ORDER` | `true` / `gemini,groq,openai` | Move to the next provider when one fails |
@@ -126,6 +128,8 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `MAX_INPUT_WORDS` / `MAX_CHUNKS_PER_JOB` / `MAX_UPLOAD_MB` | `250000` / `600` / `25` | Capacity limits (configurable, no small hard-coded cap) |
 | `RATE_LIMIT_PER_MINUTE` | `30` | Per-IP limit for transform and upload requests (0 disables) |
 | `AI_PRICE_INPUT_PER_1M` / `AI_PRICE_OUTPUT_PER_1M` | | Optional USD prices to show cost estimates |
+
+Free tiers are small (measured live in December 2026): Gemini 3.8 Flash allows 20 requests per day per model on the free tier, and Groq's `openai/gpt-oss-120b` allows 8,000 tokens per minute, so a 10,000-word job (about 13 chunks) takes roughly 2–3 minutes on Groq alone. Gemini also returns HTTP 503 "high demand" at busy times; the router then benches it for a minute and uses Groq.
 
 Model defaults reflect the providers' model lists in December 2026; check your account's available models and override with `OPENAI_MODEL` / `GEMINI_MODEL` if needed. Use Settings → Test connection to verify.
 

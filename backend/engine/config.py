@@ -83,6 +83,11 @@ class Settings:
     gemini_api_key: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    # Gemini 3 models think before answering and those tokens count against
+    # maxOutputTokens. Keep thinking low and give it its own allowance on top of
+    # the output budget, or short rewrites end with MAX_TOKENS and no text.
+    gemini_thinking_level: str = "low"
+    gemini_thinking_allowance: int = 4_096
     groq_api_key: str = ""
     groq_model: str = DEFAULT_GROQ_MODEL
     groq_base_url: str = "https://api.groq.com/openai/v1"
@@ -215,6 +220,12 @@ def load_settings() -> Settings:
     s.gemini_api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     s.gemini_model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     s.gemini_base_url = (os.getenv("GEMINI_BASE_URL") or s.gemini_base_url).rstrip("/")
+    s.gemini_thinking_level = (os.getenv("GEMINI_THINKING_LEVEL") or "low").strip().lower()
+    if s.gemini_thinking_level in ("off", "none", "default"):
+        s.gemini_thinking_level = ""
+    if s.gemini_thinking_level and s.gemini_thinking_level not in ("minimal", "low", "medium", "high"):
+        raise ConfigError("GEMINI_THINKING_LEVEL must be minimal, low, medium, high or off")
+    s.gemini_thinking_allowance = _int("GEMINI_THINKING_ALLOWANCE", 4_096, minimum=0, maximum=32_768)
     s.groq_api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     s.groq_model = (os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
     s.groq_base_url = (os.getenv("GROQ_BASE_URL") or s.groq_base_url).rstrip("/")

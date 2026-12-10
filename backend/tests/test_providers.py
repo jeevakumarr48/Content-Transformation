@@ -185,3 +185,7 @@ def test_exhausted_daily_quota_is_not_retried_but_falls_back(settings, monkeypat
     monkeypatch.setattr(settings, "ai_provider", "gemini")
     result = run(P.ProviderRouter(settings).generate("s", "u", 100))
     assert calls["gemini"] == 1 and result.provider == "openai" and result.fallback_used
+
+
+def test_clean_model_output_uses_plain_spaces_and_hyphens():
+    assert P.clean_model_output("grew 42 % to 12 GWh in 2021‑2024") == "grew 42% to 12 GWh in 2021-2024"

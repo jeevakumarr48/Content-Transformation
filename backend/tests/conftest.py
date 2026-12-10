@@ -72,3 +72,15 @@ def client(state):
         yield c
     main.app.state.ct = previous
     main.engine_state = previous
+
+
+_REAL_KEYS = ("OPENAI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_keys_outside_live_tests(request, monkeypatch):
+    """Keys in the developer's or CI's environment must not change what offline tests see."""
+    if request.node.get_closest_marker("live"):
+        return
+    for key in _REAL_KEYS:
+        monkeypatch.delenv(key, raising=False)

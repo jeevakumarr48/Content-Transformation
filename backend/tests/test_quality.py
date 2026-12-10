@@ -44,3 +44,11 @@ def test_readability_score_is_computed_for_real_text():
     assert flesch_reading_ease("short") is None
     score = flesch_reading_ease("The cat sat on the mat. " * 10)
     assert score > 80
+
+
+def test_thousands_separators_do_not_count_as_changed_figures():
+    from backend.engine.quality import assess
+    report = assess("Units rose to 1259 and then 100000 in 2025.", "Units climbed to 1,259 and later 1,00,000 in 2025.",
+                    {"mode": "paraphrase", "preserve_facts": True})
+    facts = next(c for c in report["checks"] if c["id"] == "facts")
+    assert facts["status"] == "pass", facts

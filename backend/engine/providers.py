@@ -99,8 +99,10 @@ def _http_error(provider: str, response: httpx.Response) -> ProviderError:
         delay = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', raw)
         if delay and retry_after is None:
             retry_after = float(delay.group(1))
-        # A spent daily quota will not recover by retrying.
-        if re.search(r"PerDay|per day|insufficient_quota|exceeded your current quota", raw, re.I) and not delay:
+        # A spent daily quota will not recover by retrying, even though Gemini still
+        # sends a retryDelay with it. A per-minute quota (same message, PerMinute id) will.
+        daily = re.search(r"PerDay|per day|insufficient_quota", raw, re.I)
+        if daily or (re.search(r"exceeded your current quota", raw, re.I) and not delay):
             return ProviderError(f"{provider}: HTTP 429 — quota exhausted for now (daily or account quota). {detail}".strip(),
                                  provider=provider, status=status, retryable=False)
     hint = {
@@ -108,6 +110,7 @@ def _http_error(provider: str, response: httpx.Response) -> ProviderError:
         403: "access denied for this key or model",
         404: "model or endpoint not found (check the model name)",
         429: "rate limit or quota exceeded",
+        503: "provider overloaded or unavailable",
     }.get(status, "request failed")
     return ProviderError(f"{provider}: HTTP {status} — {hint}. {detail}".strip(), provider=provider,
                          status=status, retryable=retryable, retry_after=retry_after)
@@ -193,8 +196,11 @@ class GeminiProvider(BaseProvider):
         payload: dict = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
+            # Thinking tokens count against maxOutputTokens: add a separate allowance for them.
+            "generationConfig": {"maxOutputTokens": min(65_536, max_output_tokens + s.gemini_thinking_allowance)},
         }
+        if s.gemini_thinking_level and self.model.startswith("gemini-3"):
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": s.gemini_thinking_level}
         if json_mode:
             payload["generationConfig"]["responseMimeType"] = "application/json"
         headers = {"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"}
@@ -224,7 +230,9 @@ class GeminiProvider(BaseProvider):
         parts = (candidate.get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
         if finish == "MAX_TOKENS":
-            raise IncompleteOutputError("gemini: output hit the maxOutputTokens limit", provider=self.name)
+            thoughts = (data.get("usageMetadata") or {}).get("thoughtsTokenCount") or 0
+            raise IncompleteOutputError(
+                f"gemini: output hit the maxOutputTokens limit ({thoughts} of them spent on thinking)", provider=self.name)
         if finish in ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"):
             raise ProviderError(f"gemini: response blocked ({finish})", provider=self.name)
         usage = data.get("usageMetadata") or {}
@@ -362,6 +370,8 @@ class ProviderRouter:
     LONG_WAIT_S = 15.0
     QUOTA_COOLDOWN_S = 15 * 60
     AUTH_COOLDOWN_S = 60 * 60
+    OVERLOAD_COOLDOWN_S = 60.0
+    RATE_WAIT_BUDGET_S = 180.0  # per call and provider: short announced rate-limit waits
 
     def __init__(self, settings: Settings, providers: dict[str, BaseProvider] | None = None):
         self.settings = settings
@@ -404,6 +414,12 @@ class ProviderRouter:
         if until > self._disabled.get(name, (0.0, ""))[0]:
             self._disabled[name] = (until, reason)
 
+    def _ready_after(self, names: list[str], seconds: float) -> bool:
+        """Is any of these providers usable within `seconds`? Benched ones (spent quota,
+        bad key) are not worth leaving a merely rate-limited provider for."""
+        limit = time.monotonic() + seconds
+        return any(self._available_at(n) <= limit for n in names)
+
     def reset(self) -> None:
         """Forget benched providers (e.g. when the user asks to retry)."""
         self._disabled.clear()
@@ -425,27 +441,36 @@ class ProviderRouter:
         incomplete: IncompleteOutputError | None = None
         for index, name in enumerate(plan):
             provider = self.providers[name]
-            has_next = index < len(plan) - 1
             # Skip a benched provider while others remain. As the last option it is tried
             # anyway, after at most a short rate-limit pause.
-            if self._available_at(name) > time.monotonic():
-                if has_next:
-                    continue
+            wait_here = self._available_at(name) - time.monotonic()
+            if wait_here > 0:
+                if self._ready_after(plan[index + 1:], wait_here - 0.001):
+                    continue  # a later provider is usable sooner
                 pause = self._cooldown.get(name, 0.0) - time.monotonic()
                 if pause > 0:
                     await asyncio.sleep(min(60.0, pause))
-            for attempt in range(self.settings.max_retries + 1):
+            attempt = 0
+            rate_waited = 0.0
+            while attempt <= self.settings.max_retries:
+                # Another call just hit this provider's rate limit: wait it out instead of
+                # sending a request that is certain to be refused (free tiers have small
+                # tokens-per-minute budgets that concurrent chunks share).
+                pause = self._cooldown.get(name, 0.0) - time.monotonic()
+                if pause > 0:
+                    await asyncio.sleep(min(self.LONG_WAIT_S, pause))
                 attempts += 1
                 try:
                     async with self._semaphore:
                         result = await provider.generate(system, user, self._cap(name, max_output_tokens), json_mode=json_mode)
                 except IncompleteOutputError as exc:
                     errors.append(str(exc))
+                    log.warning("provider %s hit its output limit: %s", name, exc)
                     incomplete = exc
                     break  # another provider may allow a longer output
                 except ProviderError as exc:
                     errors.append(str(exc))
-                    log.warning("provider %s attempt %d failed: %s", name, attempt + 1, exc)
+                    log.warning("provider %s call %d failed: %s", name, attempts, exc)
                     if exc.status in (401, 403):
                         self._bench(name, self.AUTH_COOLDOWN_S, "authentication failed")
                         break
@@ -456,19 +481,31 @@ class ProviderRouter:
                         self._bench(name, self.QUOTA_COOLDOWN_S, "quota exhausted")
                         break
                     if not exc.retryable or attempt >= self.settings.max_retries:
+                        if exc.retryable and (exc.status or 0) >= 500 and self._ready_after(plan[index + 1:], 0.0):
+                            # Overloaded ("high demand") for every retry: let later chunks go
+                            # straight to the next provider for a minute instead of each one
+                            # spending its whole retry budget here first.
+                            self._bench(name, self.OVERLOAD_COOLDOWN_S, "overloaded")
                         break
                     wait = exc.retry_after if exc.retry_after is not None else \
                         min(self.max_backoff, self.backoff_base * (2 ** attempt)) * (0.75 + random.random() * 0.5)
                     if exc.status == 429:
                         self._cooldown[name] = max(self._cooldown.get(name, 0.0), time.monotonic() + min(wait, 120.0))
-                        if wait > self.LONG_WAIT_S and has_next:
+                        if wait > self.LONG_WAIT_S and self._ready_after(plan[index + 1:], wait):
                             break  # don't stall the job: hand over to the next provider now
+                        if exc.retry_after is not None and wait <= self.LONG_WAIT_S \
+                                and rate_waited + wait <= self.RATE_WAIT_BUDGET_S:
+                            # A short, provider-announced wait (e.g. Groq's per-minute token
+                            # budget) is pacing, not failure: it does not use up a retry.
+                            rate_waited += wait
+                            await asyncio.sleep(wait)
+                            continue
+                    attempt += 1
                     await asyncio.sleep(min(wait, 60.0))
                     continue
                 if not result.text or not result.text.strip():
                     errors.append(f"{name}: empty response")
-                    if attempt >= self.settings.max_retries:
-                        break
+                    attempt += 1
                     continue
                 result.attempts = attempts
                 result.fallback_used = name != order[0]
@@ -481,13 +518,18 @@ class ProviderRouter:
                                  retryable=True)
 
 
+_PLAIN_CHARS = str.maketrans({"\u202f": " ", "\u00a0": " ", "\u2007": " ", "\u2009": " ",
+                              "\u2011": "-", "\u2010": "-"})
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n(.*)\n```\s*$", re.S)
 _PREAMBLE_RE = re.compile(r"^(?:sure[,!.]?\s*)?(?:here(?:'s| is| are)\b[^\n]{0,120}:\s*\n+)", re.I)
 
 
 def clean_model_output(text: str) -> str:
     """Strip wrapping code fences and chatty preambles; reject leaked prompt tags."""
-    text = (text or "").strip()
+    # Some models (gpt-oss) write narrow/no-break spaces and hyphens ("42\u202f%", "2021\u20112024");
+    # use plain characters so numbers stay searchable and exports render with any font.
+    text = re.sub(r"(\d)[\u202f\u00a0]%", r"\1%", text or "")
+    text = text.translate(_PLAIN_CHARS).strip()
     fence = _FENCE_RE.match(text)
     if fence:
         text = fence.group(1).strip()
