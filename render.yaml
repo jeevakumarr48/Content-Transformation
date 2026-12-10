@@ -25,7 +25,7 @@ services:
       - key: GROQ_API_KEY          # free key from https://console.groq.com/keys — first fallback
         sync: false
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: OPENAI_API_KEY        # optional, paid; last fallback when set
         sync: false
       - key: AI_FALLBACK_ORDER

@@ -245,6 +245,10 @@ class GroqProvider(BaseProvider):
             "max_completion_tokens": max_output_tokens,
             "temperature": 0.4,
         }
+        if self.model.startswith("openai/gpt-oss"):
+            # gpt-oss reasons before answering and those tokens count against max_completion_tokens;
+            # keep reasoning short so the rewritten chunk fits inside the free-tier output cap.
+            payload["reasoning_effort"] = "low"
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {s.groq_api_key}", "Content-Type": "application/json"}

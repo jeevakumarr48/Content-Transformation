@@ -17,7 +17,7 @@ APP_VERSION = "2.0.0"
 # code change.
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_FALLBACK_ORDER = ("gemini", "groq", "openai")
 
 VALID_PROVIDERS = ("openai", "gemini", "groq", "mock")

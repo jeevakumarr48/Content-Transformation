@@ -116,7 +116,7 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-6-luna` | OpenAI credentials and model |
 | `OPENAI_REASONING_EFFORT` | | Optional `low` / `medium` / `high` for reasoning models |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini credentials and model |
-| `GROQ_API_KEY` / `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq credentials and model (OpenAI-compatible API) |
+| `GROQ_API_KEY` / `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq credentials and model (OpenAI-compatible API) |
 | `GROQ_MAX_OUTPUT_TOKENS` | `4096` | Output cap per Groq call, to stay within free-tier tokens-per-minute |
 | `AI_ENABLE_FALLBACK` / `AI_FALLBACK_ORDER` | `true` / `gemini,groq,openai` | Move to the next provider when one fails |
 | `AUTO_RETRY_ROUNDS` / `AUTO_RETRY_DELAY_SECONDS` | `1` / `20` | Automatic retry of failed chunks before reporting failure |

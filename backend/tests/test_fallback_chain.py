@@ -56,7 +56,7 @@ def quota_429(_):
 def test_default_order_is_gemini_groq_openai(chain_settings):
     assert chain_settings.provider_order() == ["gemini", "groq", "openai"]
     names = [p["name"] for p in chain_settings.public_summary()["providers"]]
-    assert "groq" in names and chain_settings.model_for("groq") == "llama-3.3-70b-versatile"
+    assert "groq" in names and chain_settings.model_for("groq") == "openai/gpt-oss-120b"
 
 
 def test_custom_fallback_order(monkeypatch, chain_settings):
