@@ -1,10 +1,20 @@
-"""TransformIQ - AI-Powered Content Transformation Intelligence Platform"""
+"""Content Transformer API.
+
+The new transformation engine lives in `backend/engine` and is mounted under
+/api (health, upload, transform, jobs, history, usage, export). The original
+TransformIQ endpoints (sources, Content DNA, claims, knowledge map, chat) are
+kept below unchanged; the two whose paths collided with the new API now live
+at /api/legacy/transform and /api/legacy/export.
+"""
 import os
+import logging
+from contextlib import asynccontextmanager
 import json
 import re
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from base64 import b64encode
 from dotenv import load_dotenv
@@ -20,6 +30,8 @@ try:
     )
     from backend.ai_services import document_pipeline
     from backend.ai_services.demo_data import SAMPLE_DOCUMENT
+    from backend.engine import build_state, install_log_redaction
+    from backend.engine.api import router as engine_router
 except ImportError:
     import database as db
     from ai_services import (
@@ -28,6 +40,12 @@ except ImportError:
     )
     from ai_services import document_pipeline
     from ai_services.demo_data import SAMPLE_DOCUMENT
+    from engine import build_state, install_log_redaction
+    from engine.api import router as engine_router
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("content_transformer")
 
 
 def _public_structure(ir):
@@ -62,15 +80,62 @@ def _ingest_document(filename, file_bytes):
     structure = _public_structure(ir)
     return ir["full_text"], page_count, ir["chunks"], structure
 
-app = FastAPI(title="TransformIQ API", version="1.0.0")
+engine_state = build_state()  # raises ConfigError (fails fast) on an invalid environment
+install_log_redaction(engine_state.settings)
+for _warning in engine_state.settings.warnings:
+    log.warning("config: %s", _warning)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    resumed = engine_state.engine.resume_incomplete()
+    if resumed:
+        log.info("resumed %d interrupted transformation job(s)", len(resumed))
+    yield
+    await engine_state.engine.shutdown()
+
+
+app = FastAPI(title="Content Transformer API", version="2.0.0", lifespan=lifespan,
+              docs_url=None if engine_state.settings.is_production else "/docs",
+              redoc_url=None)
+app.state.ct = engine_state
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:5174,http://127.0.0.1:5174").split(",") if origin.strip()],
+    allow_origins=engine_state.settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Client-Id"],
+    expose_headers=["Content-Disposition", "X-Export-Words", "Retry-After"],
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    first = errors[0] if errors else {}
+    field = ".".join(str(p) for p in first.get("loc", []) if p != "body")
+    message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
+    return JSONResponse(status_code=422, content={"detail": f"{field}: {message}" if field else message,
+                                                  "errors": jsonable_encoder(errors, custom_encoder={Exception: str})})
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    log.exception("unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "An internal error occurred. Please try again."})
+
+
+app.include_router(engine_router)
 
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -125,15 +190,6 @@ async def _read_upload_limited(file: UploadFile) -> bytes:
             raise HTTPException(status_code=400, detail="File too large. Maximum 10MB.")
         parts.append(chunk)
     return b"".join(parts)
-
-
-@app.get("/api/health")
-async def health_check():
-    try:
-        from backend.ai_services.provider import ai_provider
-    except ImportError:
-        from ai_services.provider import ai_provider
-    return {"status": "ok", "demo_mode": ai_provider.demo_mode, "app": "TransformIQ"}
 
 
 @app.post("/api/sources/upload")
@@ -352,7 +408,7 @@ async def create_knowledge_map(body: SourceIdRequest):
     return {"source_id": source_id, "nodes": db.get_knowledge_nodes(source_id)}
 
 
-@app.post("/api/transform")
+@app.post("/api/legacy/transform")
 async def transform_content(body: TransformRequest):
     source_id = body.source_id
     output_formats = body.output_formats or [body.output_format]
@@ -604,7 +660,7 @@ async def create_project(request: Request):
     return {"project_id": project_id, "name": body.get("name", "New Project")}
 
 
-@app.post("/api/export")
+@app.post("/api/legacy/export")
 async def export_content(body: ExportRequest):
     content = body.content
     format_type = body.format.lower().strip()
@@ -661,3 +717,23 @@ async def load_demo():
     db.save_document_structure(source_id, json.dumps(structure))
     return {"source_id": source_id, "filename": filename,
             "message": "Demo document loaded successfully", "structure": structure}
+
+
+# ---------------------------------------------------------------------------
+# Optional: serve the built frontend from the same origin (single-service deploy).
+FRONTEND_DIST = os.getenv("FRONTEND_DIST") or os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend", "dist")
+if os.path.isdir(FRONTEND_DIST):
+    from fastapi.staticfiles import StaticFiles
+
+    _assets = os.path.join(FRONTEND_DIST, "assets")
+    if os.path.isdir(_assets):
+        app.mount("/assets", StaticFiles(directory=_assets), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = os.path.realpath(os.path.join(FRONTEND_DIST, full_path))
+        if full_path and candidate.startswith(os.path.realpath(FRONTEND_DIST)) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))

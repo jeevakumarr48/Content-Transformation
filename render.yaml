@@ -1,0 +1,37 @@
+# Render Blueprint — free plan. One web service serves the API and the frontend.
+# History lives in an external free Postgres (Neon) because free Render services
+# have no persistent disk. Dashboard -> New -> Blueprint -> pick this repository,
+# then fill in the "sync: false" values when prompted.
+services:
+  - type: web
+    name: content-transformer
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL          # Neon connection string, e.g. postgresql://user:pass@ep-xxx.neon.tech/neondb?sslmode=require
+        sync: false
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY        # free key from https://aistudio.google.com/apikey
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY          # free key from https://console.groq.com/keys — first fallback
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: OPENAI_API_KEY        # optional, paid; last fallback when set
+        sync: false
+      - key: AI_FALLBACK_ORDER
+        value: gemini,groq,openai
+      # Free Gemini keys have low per-minute limits: fewer parallel calls, more patient retries.
+      - key: AI_MAX_CONCURRENCY
+        value: "2"
+      - key: AI_MAX_RETRIES
+        value: "5"
