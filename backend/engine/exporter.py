@@ -131,7 +131,10 @@ def _fonts() -> tuple[str, str]:
         return _FONT_CACHE["fonts"]
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
+    bundled = os.path.join(os.path.dirname(__file__), "fonts")
     candidates = [
+        # shipped with the app so serverless hosts without system fonts still get Unicode PDFs
+        (os.path.join(bundled, "DejaVuSans.ttf"), os.path.join(bundled, "DejaVuSans-Bold.ttf")),
         ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
         ("/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
     ]

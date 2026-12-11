@@ -1,6 +1,7 @@
 import { RotateCcw, Square } from 'lucide-react'
 import { fmt, STAGE_LABEL, STRATEGY_LABEL } from '../lib/text'
 import type { Job } from '../lib/types'
+import { useApp } from '../lib/appContext'
 import { Banner, Spinner, StatusBadge } from './ui'
 
 export default function ProgressPanel({ job, onCancel, onRetry, busy }: {
@@ -11,6 +12,8 @@ export default function ProgressPanel({ job, onCancel, onRetry, busy }: {
   const done = job.completed_chunks
   const pct = Math.round((done / total) * 100)
   const running = job.status === 'queued' || job.status === 'processing'
+  const { health } = useApp()
+  const browserDriven = health?.config.job_runner === 'request'
   const color = { completed: 'bg-ok', failed: 'bg-bad', processing: 'bg-accent animate-pulse', pending: 'bg-line' } as const
 
   return (
@@ -27,6 +30,12 @@ export default function ProgressPanel({ job, onCancel, onRetry, busy }: {
           )}
         </div>
       </div>
+
+      {running && browserDriven && (
+        <p className="mb-3 text-xs text-muted">
+          Keep this page open while it runs. If you close it, progress is saved and continues when you open this result again.
+        </p>
+      )}
 
       <div className="mb-1 flex justify-between text-xs text-muted">
         <span>{fmt(done)} of {fmt(total)} chunks</span><span>{pct}%</span>

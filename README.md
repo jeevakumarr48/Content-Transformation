@@ -122,6 +122,8 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `GROQ_MAX_OUTPUT_TOKENS` | `4096` | Output cap per Groq call, to stay within free-tier tokens-per-minute |
 | `GROQ_TOKENS_PER_MINUTE` | `7500` | Local pacing so Groq calls wait instead of hitting its 8,000 TPM free limit (`0` turns it off; raise it on a paid tier) |
 | `AI_ENABLE_FALLBACK` / `AI_FALLBACK_ORDER` | `true` / `gemini,groq,openai` | Move to the next provider when one fails |
+| `JOB_RUNNER` | `background` (`request` on Vercel) | `background`: jobs run inside a long-lived server. `request`: serverless; the browser drives jobs via `/api/jobs/{id}/work` |
+| `WORK_BUDGET_SECONDS` | `200` | Request mode: processing time per `/work` call (keep below the host's function limit) |
 | `AUTO_RETRY_ROUNDS` / `AUTO_RETRY_DELAY_SECONDS` | `1` / `20` | Automatic retry of failed chunks before reporting failure |
 | `AI_CONTEXT_WINDOW` / `AI_MAX_OUTPUT_TOKENS` | `128000` / `16000` | Model limits used for token budgeting; set to your model's real limits |
 | `AI_TIMEOUT_SECONDS` / `AI_MAX_RETRIES` / `AI_MAX_CONCURRENCY` | `90` / `3` / `3` | Per-call timeout, retries, parallel calls |
@@ -145,6 +147,7 @@ Model defaults reflect the providers' model lists in December 2026; check your a
 | POST | `/api/upload` | Multipart `file` (TXT/PDF/DOCX) → extracted text and stats |
 | POST | `/api/transform` | Start a transformation → job (202) |
 | GET | `/api/jobs/{id}` | Progress with per-chunk status; full result once completed |
+| POST | `/api/jobs/{id}/work` | Serverless hosts: process the job for up to `WORK_BUDGET_SECONDS` in this request (the results page calls it in a loop) |
 | POST | `/api/jobs/{id}/retry` | Re-run failed chunks only |
 | POST | `/api/jobs/{id}/cancel` | Cancel a running job |
 | GET | `/api/history` | List (`limit`, `offset`, `mode`, `q`, `root`) |
@@ -171,7 +174,7 @@ Interactive docs at `/docs` when `APP_ENV` is not production.
 ## Tests
 
 ```bash
-# Backend: 108 tests (mock provider + mocked HTTP for OpenAI/Gemini)
+# Backend: 114 tests (mock provider + mocked HTTP for OpenAI/Gemini)
 pytest
 
 # Same suite against PostgreSQL
@@ -193,7 +196,7 @@ The large-document tests use a deterministic mock provider to prove the infrastr
 
 ## Deployment (free)
 
-Everything runs on your own free accounts, so the app keeps working independently of any AI coding assistant or subscription. You need these free accounts: **GitHub** (code), **Google AI Studio** (Gemini key), **Groq** (backup AI key), **Neon** (database) and **Render** (hosting). None needs a card for the free tier as of Dec 2026.
+Everything runs on your own free accounts, so the app keeps working independently of any AI coding assistant or subscription. You need these free accounts: **GitHub** (code), **Google AI Studio** (Gemini key), **Groq** (backup AI key), **Neon** (database) and **Vercel** or **Render** (hosting). None needs a card for the free tier as of Dec 2026.
 
 ### 1. Gemini API key (free)
 Create a key at <https://aistudio.google.com/apikey>. No card is needed for the free tier.
@@ -204,7 +207,22 @@ Sign up at <https://console.groq.com>, open **API Keys**, create a key. When Gem
 ### 3. Neon Postgres (free)
 Sign up at <https://neon.com>, create a project, and copy its connection string (`postgresql://…neon.tech/neondb?sslmode=require`). The app accepts it as-is.
 
-### 4. Render web service (free)
+### 4a. Vercel (free Hobby plan)
+
+The whole app (React UI and FastAPI) deploys as one Vercel project: `pyproject.toml` points Vercel at `backend.main:app`, its build script builds the frontend, and `vercel.json` gives the function the Hobby maximum of 300 s.
+
+1. <https://vercel.com/new> → **Import** this GitHub repository. Leave the root directory as the repository root; Vercel detects FastAPI.
+2. Before clicking **Deploy**, open **Environment Variables** and add:
+   - `GEMINI_API_KEY` and `GROQ_API_KEY`
+   - `SECRET_KEY`: any random text of 32+ characters (for example from `openssl rand -hex 32`). Don't change it later; it keys anonymous history.
+   - `DATABASE_URL`: your Neon connection string. Alternatively, after the first deploy, add Neon from the project's **Storage** tab, which sets `DATABASE_URL` for you, then redeploy.
+3. Deploy. The app is at `https://<project>.vercel.app`.
+
+How long jobs work on Vercel: a serverless function can't keep working after its response, and each request may run at most 300 s on Hobby. So on Vercel (`JOB_RUNNER=request`, set automatically) the results page drives each job: it calls `POST /api/jobs/{id}/work` one call at a time, each call processes chunks for up to `WORK_BUDGET_SECONDS` (200) and saves them, and the next call carries on. **Keep the results page open while a long job runs.** If you close it, nothing is lost: the job continues from the last saved chunk when you open that result again.
+
+Other Vercel limits: uploads are capped at 4 MB (Vercel's 4.5 MB request limit; paste larger text instead), the filesystem is temporary so `DATABASE_URL` must be Postgres (the app refuses to start on SQLite there), and the Hobby plan is for personal, non-commercial use.
+
+### 4b. Render web service (free)
 1. Render dashboard → **New → Blueprint** → connect this repository. Render reads `render.yaml`.
 2. Paste `GEMINI_API_KEY`, `GROQ_API_KEY` and `DATABASE_URL` (Neon) when prompted. `SECRET_KEY` is generated. `OPENAI_API_KEY` is optional.
 3. Apply. The first build takes a few minutes; the app is then at `https://<service>.onrender.com`.
@@ -231,7 +249,7 @@ Policies change; check each provider's current terms. To remove the slow first l
     -e SECRET_KEY="$(openssl rand -hex 32)" -e AI_PROVIDER=gemini -e GEMINI_API_KEY=… -e GROQ_API_KEY=… content-transformer
   ```
   Without `DATABASE_URL` it uses SQLite at `/data` (mount a volume to keep it).
-- **Frontend on Vercel:** Vercel can't run the background jobs, so keep the backend on Render. In Vercel set the root directory to `frontend` and `VITE_API_BASE_URL=https://<backend-host>`, and on the backend set `CORS_ORIGINS=https://<vercel-domain>`. `frontend/vercel.json` handles SPA routing.
+- **Frontend on Vercel, backend elsewhere:** set the Vercel root directory to `frontend` and `VITE_API_BASE_URL=https://<backend-host>`, and on the backend set `CORS_ORIGINS=https://<vercel-domain>`. `frontend/vercel.json` handles SPA routing.
 
 ### Scaling notes
 

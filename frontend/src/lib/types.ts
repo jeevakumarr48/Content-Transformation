@@ -119,6 +119,7 @@ export interface Health {
     fallback_enabled: boolean
     providers: ProviderInfo[]
     mock_provider_active: boolean
+    job_runner?: 'background' | 'request'
     limits: Record<string, number>
     pricing_configured: boolean
     warnings: string[]

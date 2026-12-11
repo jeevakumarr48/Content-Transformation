@@ -98,6 +98,12 @@ class Settings:
     fallback_order: tuple = DEFAULT_FALLBACK_ORDER
     auto_retry_delay_s: float = 20.0
     auto_retry_rounds: int = 1
+    # "background": jobs run as asyncio tasks in a long-lived server (Docker, Render).
+    # "request": serverless hosts (Vercel) — the browser drives a job through
+    # POST /api/jobs/{id}/work calls, each doing up to work_budget_s of processing.
+    job_runner: str = "background"
+    work_budget_s: float = 200.0
+    on_vercel: bool = False
 
     # Model limits (tokens). Configurable because providers change them.
     context_window: int = 128_000
@@ -182,6 +188,7 @@ class Settings:
             "fallback_order": [p for p in self.provider_order()],
             "providers": providers,
             "mock_provider_active": self.ai_provider == "mock",
+            "job_runner": self.job_runner,
             "limits": {
                 "max_input_words": self.max_input_words,
                 "max_upload_mb": self.max_upload_mb,
@@ -201,7 +208,8 @@ class Settings:
 def load_settings() -> Settings:
     """Read and validate the environment. Raises ConfigError on fatal problems."""
     s = Settings()
-    s.app_env = (os.getenv("APP_ENV") or "development").strip().lower()
+    # Vercel sets VERCEL=1; deployments there are production unless APP_ENV says otherwise
+    s.app_env = (os.getenv("APP_ENV") or ("production" if os.getenv("VERCEL") else "development")).strip().lower()
     if s.app_env not in ("development", "production", "test"):
         raise ConfigError("APP_ENV must be development, production or test")
 
@@ -243,6 +251,11 @@ def load_settings() -> Settings:
         s.fallback_order = tuple(raw_order)
     s.auto_retry_delay_s = _float("AUTO_RETRY_DELAY_SECONDS", 20.0)
     s.auto_retry_rounds = _int("AUTO_RETRY_ROUNDS", 1, minimum=0, maximum=5)
+    s.on_vercel = bool(os.getenv("VERCEL"))
+    s.job_runner = (os.getenv("JOB_RUNNER") or ("request" if s.on_vercel else "background")).strip().lower()
+    if s.job_runner not in ("background", "request"):
+        raise ConfigError("JOB_RUNNER must be background or request")
+    s.work_budget_s = _float("WORK_BUDGET_SECONDS", 200.0, minimum=5.0)
 
     s.context_window = _int("AI_CONTEXT_WINDOW", 128_000, minimum=4_000)
     s.max_output_tokens = _int("AI_MAX_OUTPUT_TOKENS", 16_000, minimum=512)
@@ -253,7 +266,8 @@ def load_settings() -> Settings:
     s.chunk_overlap_tokens = _int("CHUNK_OVERLAP_TOKENS", 150, minimum=0, maximum=2_000)
     s.max_input_words = _int("MAX_INPUT_WORDS", 250_000, minimum=100)
     s.max_chunks_per_job = _int("MAX_CHUNKS_PER_JOB", 600, minimum=1)
-    s.max_upload_mb = _int("MAX_UPLOAD_MB", 25, minimum=1, maximum=500)
+    # Vercel functions accept request bodies up to 4.5 MB
+    s.max_upload_mb = _int("MAX_UPLOAD_MB", 4 if s.on_vercel else 25, minimum=1, maximum=500)
     s.sync_wait_s = _float("TRANSFORM_SYNC_WAIT_SECONDS", 0.0)
     s.rate_limit_per_minute = _int("RATE_LIMIT_PER_MINUTE", 30, minimum=0)
     s.price_input_per_1m = _float("AI_PRICE_INPUT_PER_1M", 0.0)
@@ -277,6 +291,9 @@ def load_settings() -> Settings:
             s.secret_key = "dev-only-insecure-secret-key-change-me"
             s.warnings.append("SECRET_KEY is not set; using an insecure development key.")
 
+    if s.on_vercel and (not s.database_url or s.database_url.startswith("sqlite")):
+        raise ConfigError("On Vercel, set DATABASE_URL to a Postgres database (for example Neon). "
+                          "Vercel's filesystem is temporary, so SQLite would lose every job and history entry.")
     if s.is_production and (not s.database_url or s.database_url.startswith("sqlite")):
         s.warnings.append("Using SQLite in production: history is only kept if the database file is on a persistent disk. "
                           "On hosts with an ephemeral filesystem (e.g. Render free), set DATABASE_URL to a Postgres database.")
