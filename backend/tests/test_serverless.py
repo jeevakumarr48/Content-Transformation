@@ -101,3 +101,21 @@ def test_background_runner_reports_itself(client):
     job = client.post("/api/transform", json={"text": "Rewrite this sentence please. And this one."}).json()
     data = client.post(f"/api/jobs/{job['id']}/work").json()
     assert data["runner"] == "background" and data["work"] == "background"
+
+
+def test_vercel_entrypoint_explains_startup_errors(tmp_path):
+    """A bad environment shows a readable 503 instead of Vercel's opaque crash page."""
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "APP_ENV", "AI_PROVIDER")}
+    env["GROQ_API_KEY"] = "gsk_placeholder_for_startup_test"
+    env.update(VERCEL="1", LEGACY_DATA_DIR=str(tmp_path))
+    code = ("from fastapi.testclient import TestClient\n"
+            "from backend.vercel_app import app\n"
+            "r = TestClient(app).get('/api/health'); print(r.status_code, r.json()['detail'])\n"
+            "print(TestClient(app).get('/').status_code)")
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    assert "503 The server could not start. ConfigError: On Vercel, set DATABASE_URL" in out.stdout, out.stderr[-2000:]
+    assert out.stdout.strip().endswith("503")

@@ -137,7 +137,7 @@ async def unhandled_error_handler(request: Request, exc: Exception):
 
 app.include_router(engine_router)
 
-UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
+UPLOAD_DIR = os.path.join("/tmp/transformiq" if os.getenv("VERCEL") else os.path.dirname(__file__), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
