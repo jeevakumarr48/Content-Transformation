@@ -263,10 +263,13 @@ async def transform(body: TransformRequest, request: Request, x_client_id: str |
     except (CapacityError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     if not duplicate:
-        st.engine.start(job["id"])
+        st.engine.kick(job["id"])
     wait = st.settings.sync_wait_s if body.wait else 0
     if wait:
-        await st.engine.wait(job["id"], wait)
+        if st.settings.job_runner == "request":
+            await st.engine.work(job["id"], wait)
+        else:
+            await st.engine.wait(job["id"], wait)
     job = st.store.get_job(job["id"])
     payload = _job_public(job, full=job["status"] == "completed")
     payload["duplicate"] = duplicate
@@ -280,6 +283,27 @@ async def job_status(job_id: str, request: Request, include_chunks: bool = True,
     job = _get_job_or_404(request, job_id, client_hash(request, x_client_id))
     chunks = st.store.get_chunks(job_id) if include_chunks else None
     return _job_public(job, full=job["status"] == "completed", chunks=chunks)
+
+
+@router.post("/jobs/{job_id}/work")
+async def work_on_job(job_id: str, request: Request, x_client_id: str | None = Header(default=None)):
+    """Serverless hosts: process this job for up to WORK_BUDGET_SECONDS within this request.
+
+    The browser calls this in a loop (one call at a time) while the job is running.
+    On a long-running server (job_runner=background) it returns at once."""
+    st = _state(request)
+    job = _get_job_or_404(request, job_id, client_hash(request, x_client_id))
+    if st.settings.job_runner == "request":
+        outcome = await st.engine.work(job_id)
+    else:
+        if job["status"] in ("queued", "processing") and job_id not in st.engine.tasks:
+            st.engine.start(job_id)  # e.g. lost after a restart without resume
+        outcome = "background"
+    job = st.store.get_job(job_id)
+    payload = _job_public(job, full=job["status"] == "completed")
+    payload["runner"] = st.settings.job_runner
+    payload["work"] = outcome
+    return payload
 
 
 @router.post("/jobs/{job_id}/retry")
@@ -354,7 +378,7 @@ async def regenerate(job_id: str, body: RegenerateRequest, request: Request, x_c
         raise HTTPException(status_code=503, detail=str(exc))
     except (CapacityError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    st.engine.start(new_job["id"])
+    st.engine.kick(new_job["id"])
     return _job_public(new_job)
 
 

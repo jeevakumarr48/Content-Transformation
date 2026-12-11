@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, MetaData, String, Table,
                         Text, create_engine, delete, event, func, select, update)
@@ -92,6 +92,15 @@ cache = Table(
     Column("provider", String(32), nullable=True),
     Column("model", String(128), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+# One row per job while a serverless invocation is working on it, so two
+# overlapping /work calls never process the same job at once.
+leases = Table(
+    "ct_leases", metadata,
+    Column("job_id", String(36), primary_key=True),
+    Column("owner", String(64), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
 )
 
 
@@ -253,6 +262,27 @@ class Store:
             result = conn.execute(update(chunks).where(chunks.c.job_id == job_id, chunks.c.status == "failed")
                                   .values(status="pending", error=None))
         return result.rowcount
+
+    # ------------------------------------------------------------------ leases
+    def acquire_lease(self, job_id: str, owner: str, seconds: float) -> bool:
+        from sqlalchemy.exc import IntegrityError
+        expires = now() + timedelta(seconds=seconds)
+        with self._lock:
+            with self.engine.begin() as conn:
+                taken = conn.execute(update(leases).where(leases.c.job_id == job_id, leases.c.expires_at < now())
+                                     .values(owner=owner, expires_at=expires)).rowcount
+            if taken:
+                return True
+            try:
+                with self.engine.begin() as conn:
+                    conn.execute(leases.insert().values(job_id=job_id, owner=owner, expires_at=expires))
+                return True
+            except IntegrityError:
+                return False
+
+    def release_lease(self, job_id: str, owner: str) -> None:
+        with self._lock, self.engine.begin() as conn:
+            conn.execute(delete(leases).where(leases.c.job_id == job_id, leases.c.owner == owner))
 
     # ------------------------------------------------------------------ cache
     def cache_get(self, key: str) -> dict | None:

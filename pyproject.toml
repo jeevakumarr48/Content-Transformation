@@ -1,0 +1,27 @@
+# Used by Vercel to build the FastAPI backend as one Python function.
+# Local development and Docker keep using backend/requirements.txt.
+[project]
+name = "content-transformer"
+version = "2.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "python-multipart>=0.0.9",
+    "python-docx>=1.1.0",
+    "pdfplumber>=0.11.0",
+    "beautifulsoup4>=4.12.2",
+    "httpx>=0.27.0",
+    "aiofiles>=23.2.1",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.0",
+    "markdown>=3.5.1",
+    "reportlab>=4.2.0",
+    "SQLAlchemy>=2.0.30",
+    "psycopg[binary]>=3.2",
+]
+
+[tool.vercel]
+entrypoint = "backend.main:app"
+
+[tool.vercel.scripts]
+build = "python scripts/vercel_build.py"

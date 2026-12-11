@@ -45,6 +45,10 @@ class CapacityError(ValueError):
     pass
 
 
+class WorkPaused(Exception):
+    """The serverless time budget for this invocation ran out; progress is saved."""
+
+
 def _fingerprint(client_hash: str, text: str, options: dict) -> str:
     payload = json.dumps({"c": client_hash, "t": text, "o": options}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -57,6 +61,7 @@ class TransformationEngine:
         self.router = router
         self.tasks: dict[str, asyncio.Task] = {}
         self._cancel_requested: set[str] = set()
+        self._deadlines: dict[str, float] = {}   # request mode: stop taking new work after this
 
     # ------------------------------------------------------------------ planning
     def chunk_budget(self, options: M.TransformOptions, strategy_hint: str = "per_chunk") -> int:
@@ -138,6 +143,47 @@ class TransformationEngine:
         })
         return self.store.get_job(job_id), False
 
+    def kick(self, job_id: str) -> None:
+        """Begin processing a new or retried job. In request mode the browser drives it via work()."""
+        if self.settings.job_runner == "background":
+            self.start(job_id)
+
+    def _out_of_time(self, job_id: str) -> bool:
+        deadline = self._deadlines.get(job_id)
+        return deadline is not None and time.monotonic() >= deadline
+
+    async def work(self, job_id: str, budget_s: float | None = None) -> str:
+        """Process a job for up to budget_s seconds inside the current request (serverless hosts).
+
+        Returns "done", "paused" (more work left; call again), "busy" (another
+        invocation holds the job) or "idle" (nothing to do)."""
+        job = self.store.get_job(job_id)
+        if not job or job["status"] not in ("queued", "processing"):
+            return "idle"
+        budget = self.settings.work_budget_s if budget_s is None else budget_s
+        owner = uuid.uuid4().hex
+        # lease outlives the budget by the hard-stop margin so a crashed invocation frees it later
+        if not self.store.acquire_lease(job_id, owner, budget + 90):
+            return "busy"
+        try:
+            self.store.reset_interrupted_chunks(job_id)  # left by an invocation that was killed
+            self._deadlines[job_id] = time.monotonic() + budget
+            task = self.start(job_id)
+            # soft deadline: no new chunks start after `budget`; in-flight ones get up to 60 s more
+            done, _ = await asyncio.wait({task}, timeout=budget + 60)
+            if not done:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                self.store.reset_interrupted_chunks(job_id)
+            job = self.store.get_job(job_id)
+            return "paused" if job and job["status"] in ("queued", "processing") else "done"
+        finally:
+            self._deadlines.pop(job_id, None)
+            self.store.release_lease(job_id, owner)
+
     def start(self, job_id: str) -> asyncio.Task:
         task = self.tasks.get(job_id)
         if task and not task.done():
@@ -158,6 +204,8 @@ class TransformationEngine:
     def resume_incomplete(self) -> list[str]:
         """Restart jobs that were queued or mid-processing when the server stopped."""
         resumed = []
+        if self.settings.job_runner != "background":
+            return resumed  # serverless: the browser resumes jobs through work()
         for job_id in self.store.incomplete_job_ids():
             if job_id in self.tasks:
                 continue
@@ -228,6 +276,7 @@ class TransformationEngine:
             for _round in range(self.settings.auto_retry_rounds):
                 if not failed:
                     break
+                self._check_time(job_id)
                 self.store.update_job(job_id, stage="retrying")
                 await asyncio.sleep(self.settings.auto_retry_delay_s)
                 self.store.reset_failed_chunks(job_id)
@@ -242,6 +291,7 @@ class TransformationEngine:
                 return
 
             if strategy == "map_reduce":
+                self._check_time(job_id)
                 self.store.update_job(job_id, stage="combining")
                 final_text = await self._reduce(job_id, options, map_chunks, doc_context)
             else:
@@ -260,6 +310,9 @@ class TransformationEngine:
                                   output_words=count_words(final_text), quality=json.dumps(quality), error=None,
                                   completed_at=now(), duration_s=round(time.monotonic() - started, 2),
                                   completed_chunks=len(map_chunks), failed_chunks=0)
+        except WorkPaused:
+            self.store.update_job(job_id, status="processing")
+            return
         except asyncio.CancelledError:
             if job_id in self._cancel_requested:
                 self._cancel_requested.discard(job_id)
@@ -271,6 +324,10 @@ class TransformationEngine:
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("job %s crashed", job_id)
             self._fail(job_id, f"Unexpected processing error ({type(exc).__name__}). Completed chunks are saved; you can retry.")
+
+    def _check_time(self, job_id: str) -> None:
+        if self._out_of_time(job_id):
+            raise WorkPaused()
 
     def _fail(self, job_id: str, message: str, failed: int | None = None) -> None:
         values = {"status": "failed", "stage": "failed", "error": message[:2000]}
@@ -451,7 +508,16 @@ class TransformationEngine:
                                     output_tokens=meta.get("output_tokens"))
             self.store.increment_job(job_id, completed_chunks=1, processed_words=chunk["words"])
 
-        await asyncio.gather(*(run(c) for c in pending))
+        queue = list(pending)
+
+        async def worker():
+            while queue:
+                if self._out_of_time(job_id):
+                    return  # leave the rest pending for the next invocation
+                await run(queue.pop(0))
+
+        await asyncio.gather(*(worker() for _ in range(min(len(queue), self.settings.max_concurrency))))
+        self._check_time(job_id)
 
     # ------------------------------------------------------------------ stage 5 (map-reduce)
     async def _reduce(self, job_id: str, options: M.TransformOptions, map_chunks: list[dict], context: dict) -> str:

@@ -69,6 +69,8 @@ export const api = {
   },
   transform: (body: TransformBody) => request<Job>('/transform', { method: 'POST', body: JSON.stringify(body) }),
   job: (id: string) => request<Job>(`/jobs/${id}`),
+  /** Serverless hosts: process the job for a while inside this request. Returns at once on a long-running server. */
+  work: (id: string) => request<Job & { runner: 'background' | 'request'; work: string }>(`/jobs/${id}/work`, { method: 'POST' }),
   retry: (id: string) => request<{ id: string }>(`/jobs/${id}/retry`, { method: 'POST' }),
   cancel: (id: string) => request<{ id: string }>(`/jobs/${id}/cancel`, { method: 'POST' }),
   history: (params: { limit?: number; offset?: number; mode?: string; q?: string; root?: string } = {}) => {

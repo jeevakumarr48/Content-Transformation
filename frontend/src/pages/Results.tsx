@@ -49,6 +49,31 @@ export default function Results() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [id, reloadKey])
 
+  // On serverless hosts (Vercel) nothing runs between requests, so this page drives the
+  // job: one /work call at a time, each processing for a few minutes and saving progress.
+  // On a long-running server the first call reports "background" and the loop stops.
+  useEffect(() => {
+    let stopped = false
+    let failures = 0
+    const drive = async () => {
+      while (!stopped) {
+        try {
+          const res = await api.work(id)
+          failures = 0
+          if (res.runner !== 'request' || res.work === 'done' || res.work === 'idle') return
+          if (res.work === 'busy') await new Promise((r) => setTimeout(r, 5000))
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) return
+          failures += 1  // e.g. the function hit its time limit; progress is saved, so try again
+          if (failures > 20) return
+          await new Promise((r) => setTimeout(r, Math.min(30000, 2000 * failures)))
+        }
+      }
+    }
+    drive()
+    return () => { stopped = true }
+  }, [id, reloadKey])
+
   useEffect(() => { setJob(null); setTab('side') }, [id])
 
   const root = job?.parent_id || job?.id
