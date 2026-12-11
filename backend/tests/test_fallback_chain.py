@@ -246,3 +246,24 @@ def test_rate_limited_provider_is_waited_for_when_the_rest_are_benched(chain_set
     state["n"] = 0
     result = asyncio.run(router.generate("s", "u", 500))
     assert result.provider == "groq" and state["n"] == 2 and calls["gemini"] == 1
+
+
+def test_token_rate_limiter_waits_instead_of_tripping_tpm(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(P.time, "monotonic", lambda: clock["t"])
+    limiter = P.TokenRateLimiter(8000)
+
+    async def scenario():
+        await limiter.acquire(3000)
+        await limiter.acquire(3000)
+        assert limiter.wait_time(3000) > 59  # a third request would exceed 8000 within the minute
+        clock["t"] += 61
+        assert limiter.wait_time(3000) == 0
+    asyncio.run(scenario())
+
+
+def test_groq_limiter_is_used_by_router(chain_settings, monkeypatch):
+    monkeypatch.setenv("GROQ_TOKENS_PER_MINUTE", "7500")
+    settings = load_settings()
+    router = P.ProviderRouter(settings)
+    assert router._limiters["groq"].limit == 7500 and "gemini" not in router._limiters

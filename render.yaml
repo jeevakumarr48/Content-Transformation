@@ -21,7 +21,7 @@ services:
       - key: GEMINI_API_KEY        # free key from https://aistudio.google.com/apikey
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-3.8-flash
+        value: gemini-3.5-flash-lite
       - key: GROQ_API_KEY          # free key from https://console.groq.com/keys — first fallback
         sync: false
       - key: GROQ_MODEL

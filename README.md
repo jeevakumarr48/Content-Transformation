@@ -115,11 +115,12 @@ All are read by the backend only; nothing secret reaches the browser. See `backe
 | `AI_MODEL` | | Optional model override for the primary provider |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-6-luna` | OpenAI credentials and model |
 | `OPENAI_REASONING_EFFORT` | | Optional `low` / `medium` / `high` for reasoning models |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini credentials and model |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini credentials and model |
 | `GEMINI_THINKING_LEVEL` | `low` | Thinking level for Gemini 3 models (`low`, `medium`, `high`, `minimal` where supported, or `off`) |
 | `GEMINI_THINKING_ALLOWANCE` | `4096` | Extra output tokens reserved for Gemini's thinking, on top of each call's output budget |
 | `GROQ_API_KEY` / `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq credentials and model (OpenAI-compatible API) |
 | `GROQ_MAX_OUTPUT_TOKENS` | `4096` | Output cap per Groq call, to stay within free-tier tokens-per-minute |
+| `GROQ_TOKENS_PER_MINUTE` | `7500` | Local pacing so Groq calls wait instead of hitting its 8,000 TPM free limit (`0` turns it off; raise it on a paid tier) |
 | `AI_ENABLE_FALLBACK` / `AI_FALLBACK_ORDER` | `true` / `gemini,groq,openai` | Move to the next provider when one fails |
 | `AUTO_RETRY_ROUNDS` / `AUTO_RETRY_DELAY_SECONDS` | `1` / `20` | Automatic retry of failed chunks before reporting failure |
 | `AI_CONTEXT_WINDOW` / `AI_MAX_OUTPUT_TOKENS` | `128000` / `16000` | Model limits used for token budgeting; set to your model's real limits |
@@ -170,7 +171,7 @@ Interactive docs at `/docs` when `APP_ENV` is not production.
 ## Tests
 
 ```bash
-# Backend: 98 tests (mock provider + mocked HTTP for OpenAI/Gemini)
+# Backend: 108 tests (mock provider + mocked HTTP for OpenAI/Gemini)
 pytest
 
 # Same suite against PostgreSQL
@@ -216,7 +217,7 @@ The Docker image builds the React app and FastAPI serves it on the same origin, 
 |---|---|---|
 | Render web service | Sleeps after 15 min without traffic; the next visit wakes it in about a minute. 750 instance hours a month (sleeping time is not counted). No persistent disk; the service may restart at any time. | First page load after a quiet period is slow. A running job keeps the service awake while the results page is open; if you close the tab and it sleeps, the job **resumes from the last finished chunk** the next time the app is opened. |
 | Neon Postgres | 1 GB storage, 100 compute-hours a month, compute sleeps after 5 min idle and wakes on the next query. Neon says it does not pause free projects for inactivity (data stays in storage). | History persists across restarts and long gaps between uses. 1 GB holds a very large number of transformations. |
-| Gemini API free tier | Free input and output for Flash models, with per-minute and per-day request limits (see your limits in AI Studio). **Google may use free-tier prompts and outputs to improve its products.** | Long documents are slower (2 parallel calls, automatic waits). When the quota runs out, chunks move to Groq automatically. Don't upload confidential documents on the free tier. |
+| Gemini API free tier | Free input and output for Flash models, with per-minute and per-day request limits (see your limits in AI Studio). **Google may use free-tier prompts and outputs to improve its products.** Free limits are per model and can be small (a test key in Dec 2026 got 20 requests a day on the newest Flash model), so the default is `gemini-3.5-flash-lite`. | Long documents are slower (2 parallel calls, automatic waits). When the quota runs out, chunks move to Groq automatically. Don't upload confidential documents on the free tier. |
 | Groq free tier | Free, with per-model limits on requests and tokens per minute and per day (see console.groq.com/settings/limits). | Used as the backup; each call is capped at 4,096 output tokens to fit the per-minute token limit. If both Gemini and Groq quotas are spent, the job pauses with "Retry failed chunks" and keeps its progress. |
 
 Policies change; check each provider's current terms. To remove the slow first load you can upgrade the Render instance; nothing else in the app changes.

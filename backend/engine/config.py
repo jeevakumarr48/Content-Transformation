@@ -16,7 +16,7 @@ APP_VERSION = "2.0.0"
 # only defaults: set AI_MODEL / OPENAI_MODEL / GEMINI_MODEL to override without a
 # code change.
 DEFAULT_OPENAI_MODEL = "gpt-6-luna"
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_FALLBACK_ORDER = ("gemini", "groq", "openai")
 
@@ -92,6 +92,8 @@ class Settings:
     groq_model: str = DEFAULT_GROQ_MODEL
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_max_output_tokens: int = 4_096
+    groq_max_request_tokens: int = 7_000
+    groq_tokens_per_minute: int = 7_500
     enable_fallback: bool = True
     fallback_order: tuple = DEFAULT_FALLBACK_ORDER
     auto_retry_delay_s: float = 20.0
@@ -230,6 +232,8 @@ def load_settings() -> Settings:
     s.groq_model = (os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
     s.groq_base_url = (os.getenv("GROQ_BASE_URL") or s.groq_base_url).rstrip("/")
     s.groq_max_output_tokens = _int("GROQ_MAX_OUTPUT_TOKENS", 4_096, minimum=256)
+    s.groq_max_request_tokens = _int("GROQ_MAX_REQUEST_TOKENS", 7_000, minimum=2_000)
+    s.groq_tokens_per_minute = _int("GROQ_TOKENS_PER_MINUTE", 7_500, minimum=0)  # 0 = no local throttle
     s.enable_fallback = _bool("AI_ENABLE_FALLBACK", True)
     raw_order = [p.strip().lower() for p in (os.getenv("AI_FALLBACK_ORDER") or "").split(",") if p.strip()]
     if raw_order:

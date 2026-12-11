@@ -355,6 +355,38 @@ class MockProvider(BaseProvider):
 
 
 # --------------------------------------------------------------------------- router
+class TokenRateLimiter:
+    """Sliding one-minute token budget, so we wait locally instead of tripping a provider's TPM limit."""
+
+    def __init__(self, tokens_per_minute: int):
+        self.limit = tokens_per_minute
+        self._events: list[tuple[float, int]] = []
+        self._lock = asyncio.Lock()
+
+    def _used(self, now: float) -> int:
+        self._events = [(t, n) for t, n in self._events if now - t < 60.0]
+        return sum(n for _, n in self._events)
+
+    def wait_time(self, tokens: int) -> float:
+        now = time.monotonic()
+        tokens = min(tokens, self.limit)
+        used = self._used(now)
+        if used + tokens <= self.limit:
+            return 0.0
+        freed = 0
+        for t, n in self._events:
+            freed += n
+            if used - freed + tokens <= self.limit:
+                return max(0.0, 60.0 - (now - t)) + 0.05
+        return 60.0
+
+    async def acquire(self, tokens: int) -> None:
+        async with self._lock:
+            while (wait := self.wait_time(tokens)) > 0:
+                await asyncio.sleep(wait)
+            self._events.append((time.monotonic(), min(tokens, self.limit)))
+
+
 class ProviderRouter:
     """Routes each call through the provider chain (e.g. Gemini -> Groq -> OpenAI).
 
@@ -386,6 +418,9 @@ class ProviderRouter:
         self._cooldown: dict[str, float] = {}       # short rate-limit pauses
         self._disabled: dict[str, tuple[float, str]] = {}  # quota/auth/model problems
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
+        self._limiters: dict[str, TokenRateLimiter] = {}
+        if settings.groq_tokens_per_minute > 0:
+            self._limiters["groq"] = TokenRateLimiter(settings.groq_tokens_per_minute)
 
     def order(self) -> list[str]:
         usable = self.settings.usable_providers()
@@ -461,8 +496,13 @@ class ProviderRouter:
                     await asyncio.sleep(min(self.LONG_WAIT_S, pause))
                 attempts += 1
                 try:
+                    cap = self._cap(name, max_output_tokens)
+                    limiter = self._limiters.get(name)
+                    if limiter is not None:
+                        # providers count input plus the requested output against the per-minute budget
+                        await limiter.acquire(_estimate_request_tokens(system, user) + cap)
                     async with self._semaphore:
-                        result = await provider.generate(system, user, self._cap(name, max_output_tokens), json_mode=json_mode)
+                        result = await provider.generate(system, user, cap, json_mode=json_mode)
                 except IncompleteOutputError as exc:
                     errors.append(str(exc))
                     log.warning("provider %s hit its output limit: %s", name, exc)
@@ -522,6 +562,11 @@ _PLAIN_CHARS = str.maketrans({"\u202f": " ", "\u00a0": " ", "\u2007": " ", "\u20
                               "\u2011": "-", "\u2010": "-"})
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n(.*)\n```\s*$", re.S)
 _PREAMBLE_RE = re.compile(r"^(?:sure[,!.]?\s*)?(?:here(?:'s| is| are)\b[^\n]{0,120}:\s*\n+)", re.I)
+
+
+def _estimate_request_tokens(system: str, user: str) -> int:
+    from .tokens import estimate_tokens
+    return estimate_tokens(system) + estimate_tokens(user) + 20
 
 
 def clean_model_output(text: str) -> str:

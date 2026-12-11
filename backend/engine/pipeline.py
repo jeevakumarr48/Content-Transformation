@@ -464,6 +464,12 @@ class TransformationEngine:
         # Condense further in ordered groups until the digest fits one call.
         budget = self.settings.context_window - self.settings.max_output_tokens - SYSTEM_OVERHEAD_TOKENS - CONTEXT_BUDGET_TOKENS
         budget = min(budget, max(4_000, self.settings.chunk_target_tokens * 6))
+        lo, hi = M.REDUCE_TARGET_WORDS[options.length]
+        max_tokens = min(self.settings.max_output_tokens, max(2_000, int(hi * 1.35 * 2)))
+        if "groq" in self.router.order():
+            # keep the final call small enough for Groq's free tokens-per-minute limit so a fallback can take it
+            budget = min(budget, max(1_500, self.settings.groq_max_request_tokens
+                                     - min(max_tokens, self.settings.groq_max_output_tokens) - SYSTEM_OVERHEAD_TOKENS))
         level = 0
         while estimate_tokens("\n\n".join(digests)) > budget:
             level += 1
@@ -484,8 +490,6 @@ class TransformationEngine:
                                                                    use_cache=use_cache) for i, g in enumerate(groups)))
             digests = [r[0] for r in results]
         system, user = M.build_reduce_prompt(options, "\n\n".join(digests), context_text)
-        lo, hi = M.REDUCE_TARGET_WORDS[options.length]
-        max_tokens = min(self.settings.max_output_tokens, max(2_000, int(hi * 1.35 * 2)))
         self.store.delete_chunks(job_id, "reduce")
         self.store.add_chunks(job_id, "reduce", [{"index": 0, "uid": "reduce-final", "text": "\n\n".join(digests),
                                                   "words": count_words("\n\n".join(digests))}])
