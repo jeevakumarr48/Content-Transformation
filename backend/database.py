@@ -3,7 +3,14 @@ import json
 import os
 from datetime import datetime
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "transformiq.db")
+def _legacy_data_dir() -> str:
+    """Where the legacy studio keeps its SQLite file. Serverless hosts (Vercel) only allow writes under /tmp."""
+    path = os.getenv("LEGACY_DATA_DIR") or ("/tmp/transformiq" if os.getenv("VERCEL") else os.path.dirname(__file__))
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+DB_PATH = os.path.join(_legacy_data_dir(), "transformiq.db")
 
 
 def get_db():
