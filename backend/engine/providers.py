@@ -331,7 +331,7 @@ class MockProvider(BaseProvider):
             words = re.findall(r"[A-Z][a-zA-Z]{3,}", body)
             text = json.dumps({"topic": " ".join(words[:3]) or "Document", "summary": body[:300],
                                "document_type": "document", "key_terms": sorted(set(words))[:10], "entities": []})
-        elif "dense factual digest" in system:
+        elif "dense factual digest" in system or "still too long" in system:
             out = []
             bullet_no = 0
             for para in re.split(r"\n\s*\n", body):
