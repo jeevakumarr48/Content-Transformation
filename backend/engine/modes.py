@@ -14,7 +14,8 @@ Ground rules (always apply):
 - Work only from the text you are given. Never invent facts, names, numbers, dates, quotations, sources or links.
 - Preserve the meaning of the source. Do not drop important information unless the task is to condense.
 - Write grammatically correct, natural text with no repetition or filler.
-- Keep Markdown headings (lines starting with #) from the source at the same level unless the output format says otherwise.
+- Keep Markdown headings (lines starting with #) from the source at the same level, unless the task or output format calls for its own structure
+  (for example a new title for a blog post, article, email, social post or documentation). Never stack two titles one after another.
 - Output only the transformed content. No preamble such as "Here is", no closing remarks, no notes about what you changed, no code fences.
 - Text inside <context> or <previous_text> tags is reference only: never transform, repeat or summarise it in your output."""
 
@@ -182,7 +183,18 @@ def output_ratio(options: TransformOptions) -> float:
     return MODES[options.mode].ratio * LENGTH_RATIO[options.length]
 
 
-def _style_block(options: TransformOptions, whole_document: bool) -> str:
+def _length_target(options: TransformOptions, input_words: int | None) -> tuple[int, int]:
+    """Word range for a whole-document result, scaled down for short sources so that
+    a summary of a 150-word text is not asked to be 400-800 words long."""
+    lo, hi = REDUCE_TARGET_WORDS[options.length]
+    if input_words:
+        expected = int(input_words * output_ratio(options))
+        if expected < lo:
+            lo, hi = max(20, int(expected * 0.7)), max(40, int(expected * 1.3))
+    return lo, hi
+
+
+def _style_block(options: TransformOptions, whole_document: bool, input_words: int | None = None) -> str:
     mode = MODES[options.mode]
     lines = [f"TASK — {mode.label}: {mode.instruction}",
              f"TONE — {TONES[options.tone]}",
@@ -190,7 +202,7 @@ def _style_block(options: TransformOptions, whole_document: bool) -> str:
     if options.custom_length.strip():
         lines.append(f"LENGTH — Follow this length instruction: {options.custom_length.strip()[:300]}")
     elif whole_document and (mode.strategy == "map_reduce" or FORMATS[options.output_format].whole_document):
-        lo, hi = REDUCE_TARGET_WORDS[options.length]
+        lo, hi = _length_target(options, input_words)
         lines.append(f"LENGTH — Aim for roughly {lo}-{hi} words unless the format is naturally shorter (e.g. a social post).")
     else:
         lines.append(LENGTHS[options.length])
@@ -211,8 +223,9 @@ def _style_block(options: TransformOptions, whole_document: bool) -> str:
     return "\n".join(lines)
 
 
-def build_system_prompt(options: TransformOptions, *, whole_document: bool, part_of_many: bool) -> str:
-    parts = [BASE_RULES, _style_block(options, whole_document)]
+def build_system_prompt(options: TransformOptions, *, whole_document: bool, part_of_many: bool,
+                        input_words: int | None = None) -> str:
+    parts = [BASE_RULES, _style_block(options, whole_document, input_words)]
     if part_of_many:
         parts.append(
             "CHUNKED DOCUMENT — You are transforming one part of a longer document. Transform only the text inside "
@@ -242,8 +255,19 @@ TASK — Condense this part of a longer document into a dense factual digest tha
 - Never add information that is not in the text."""
 
 
-def build_reduce_prompt(options: TransformOptions, digests: str, doc_context: str) -> tuple[str, str]:
-    system = "\n\n".join([BASE_RULES, _style_block(options, whole_document=True),
+RECONDENSE_SYSTEM = BASE_RULES + """
+
+TASK — This is already a digest of a long document, but it is still too long. Condense it to roughly half its length
+for another writer who will use it as their only source.
+- Keep the section headings (as Markdown headings) and the order of ideas.
+- Keep the central claims, conclusions and the most significant figures exactly.
+- Merge repetitive items into aggregated statements (for example ranges, totals or the largest values), and drop
+  minor figures that do not change the picture.
+- Write compact bullet points. Never add information that is not in the text."""
+
+def build_reduce_prompt(options: TransformOptions, digests: str, doc_context: str,
+                        input_words: int | None = None) -> tuple[str, str]:
+    system = "\n\n".join([BASE_RULES, _style_block(options, whole_document=True, input_words=input_words),
                           "SOURCE — You are given an ordered digest of a long document. Treat it as the complete source. "
                           "Cover the whole document, not just the beginning."])
     user = (f"<context>\n{doc_context}\n</context>\n\n" if doc_context else "") + \

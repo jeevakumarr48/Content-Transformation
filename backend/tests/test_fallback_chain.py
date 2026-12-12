@@ -267,3 +267,53 @@ def test_groq_limiter_is_used_by_router(chain_settings, monkeypatch):
     settings = load_settings()
     router = P.ProviderRouter(settings)
     assert router._limiters["groq"].limit == 7500 and "gemini" not in router._limiters
+
+
+def test_dense_digest_that_cannot_fit_groq_budget_still_completes_on_primary(chain_settings, tmp_path):
+    """Live bug: a 10k-word, fact-dense summary failed with 'could not be condensed enough' because
+    the digest could not shrink below Groq's per-minute budget, although Gemini could take it."""
+    gemini = P.MockProvider(chain_settings)
+    gemini.name = "gemini"
+    groq = P.MockProvider(chain_settings)
+    groq.name = "groq"
+    router = P.ProviderRouter(chain_settings, providers={"gemini": gemini, "groq": groq})
+    state = build_state(chain_settings, Store(f"sqlite:///{tmp_path}/dense.db"), router)
+    original_generate = gemini.generate
+
+    async def stubborn(system, user, max_tokens, *, json_mode=False):
+        if "still too long" in system or "dense factual digest" in system:  # every figure matters: no shrink
+            gemini.calls += 1
+            return P.GenerationResult(text=user.split("<text_to_transform", 1)[1].split(">", 1)[1]
+                                      .rsplit("</text_to_transform>", 1)[0].strip(),
+                                      provider="gemini", model="mock", input_tokens=1, output_tokens=1)
+        return await original_generate(system, user, max_tokens, json_mode=json_mode)
+    gemini.generate = stubborn
+
+    async def run():
+        job, _ = state.engine.create_job(make_text(4_000), M.TransformOptions(mode="summarize"), "client")
+        await state.engine.start(job["id"])
+        return state.store.get_job(job["id"])
+    job = asyncio.run(run())
+    assert job["status"] == "completed", job["error"]
+    assert gemini.calls < 40, "condensing stops once it no longer helps"
+
+
+def test_short_source_gets_a_proportional_length_target():
+    """Live bug: a 130-word text summarised to 145 words because the target was 400-800 words."""
+    system = M.build_system_prompt(M.TransformOptions(mode="summarize"), whole_document=True, part_of_many=False,
+                                   input_words=130)
+    assert "400-800" not in system and "Aim for roughly" in system
+    long_doc = M.build_system_prompt(M.TransformOptions(mode="summarize"), whole_document=True, part_of_many=False,
+                                     input_words=10_000)
+    assert "400-800" in long_doc
+
+
+def test_generative_modes_do_not_get_the_source_title_stacked_on_theirs(chain_settings, tmp_path):
+    """Live bug: article/technical output began with the source heading followed by the model's own title."""
+    state = build_state(chain_settings, Store(f"sqlite:///{tmp_path}/titles.db"), P.ProviderRouter(chain_settings))
+    chunk = {"idx": 0, "text": "# Battery storage in 2024\n\nCapacity reached 12 GWh.",
+             "output": "# Grid-Scale Battery Storage Technical Documentation\n\n## Overview\nCapacity: 12 GWh."}
+    out = state.engine._reconstruct([chunk], M.TransformOptions(mode="technical"))
+    assert out.startswith("# Grid-Scale") and "Battery storage in 2024" not in out
+    dropped = dict(chunk, output="Capacity grew to 12 GWh.")
+    assert state.engine._reconstruct([dropped], M.TransformOptions(mode="paraphrase")).startswith("# Battery storage in 2024")
