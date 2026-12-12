@@ -41,6 +41,11 @@ CONTEXT_BUDGET_TOKENS = 700      # document-level context passed with every chun
 DIGEST_RATIO = 0.35
 
 
+# Modes whose output mirrors the source's section structure.
+HEADING_PRESERVING_MODES = frozenset({
+    "paraphrase", "expand", "simplify", "grammar", "professional", "academic", "bullets", "notes"})
+
+
 class CapacityError(ValueError):
     pass
 
@@ -428,7 +433,8 @@ class TransformationEngine:
             system = M.DIGEST_SYSTEM
             ratio = DIGEST_RATIO
         else:
-            system = M.build_system_prompt(options, whole_document=total == 1, part_of_many=total > 1)
+            system = M.build_system_prompt(options, whole_document=total == 1, part_of_many=total > 1,
+                                           input_words=chunks[0]["words"] if total == 1 else None)
             ratio = M.output_ratio(options)
 
         async def run(chunk: dict):
@@ -462,34 +468,48 @@ class TransformationEngine:
         digests = [c["output"] for c in sorted(map_chunks, key=lambda c: c["idx"])]
         context_text = self._context_text(context, [])
         # Condense further in ordered groups until the digest fits one call.
-        budget = self.settings.context_window - self.settings.max_output_tokens - SYSTEM_OVERHEAD_TOKENS - CONTEXT_BUDGET_TOKENS
-        budget = min(budget, max(4_000, self.settings.chunk_target_tokens * 6))
+        hard_budget = self.settings.context_window - self.settings.max_output_tokens - SYSTEM_OVERHEAD_TOKENS - CONTEXT_BUDGET_TOKENS
+        hard_budget = min(hard_budget, max(4_000, self.settings.chunk_target_tokens * 6))
         lo, hi = M.REDUCE_TARGET_WORDS[options.length]
         max_tokens = min(self.settings.max_output_tokens, max(2_000, int(hi * 1.35 * 2)))
+        budget = hard_budget
         if "groq" in self.router.order():
-            # keep the final call small enough for Groq's free tokens-per-minute limit so a fallback can take it
+            # Prefer a final call small enough for Groq's free tokens-per-minute limit so a fallback can
+            # take it. This is a preference only: fact-dense documents cannot always be condensed that far,
+            # and the primary provider must not fail because of the fallback's limits.
             budget = min(budget, max(1_500, self.settings.groq_max_request_tokens
                                      - min(max_tokens, self.settings.groq_max_output_tokens) - SYSTEM_OVERHEAD_TOKENS))
         level = 0
-        while estimate_tokens("\n\n".join(digests)) > budget:
+        size = estimate_tokens("\n\n".join(digests))
+        while size > budget:
             level += 1
             if level > 4:
+                if size <= hard_budget:
+                    break
                 raise ProviderError("The document could not be condensed enough to fit the model's context window.")
-            groups, current, size = [], [], 0
+            groups, current, gsize = [], [], 0
             for d in digests:
                 t = estimate_tokens(d)
-                if current and size + t > budget // 2:
+                if current and gsize + t > budget // 2:
                     groups.append("\n\n".join(current))
-                    current, size = [], 0
+                    current, gsize = [], 0
                 current.append(d)
-                size += t
+                gsize += t
             if current:
                 groups.append("\n\n".join(current))
-            results = await asyncio.gather(*(self._transform_piece(job_id, M.DIGEST_SYSTEM, g, index=i, total=len(groups),
+            # First pass keeps every figure; later passes may merge and drop minor detail, otherwise a
+            # digest of hundreds of distinct figures never gets smaller.
+            system = M.DIGEST_SYSTEM if level == 1 else M.RECONDENSE_SYSTEM
+            results = await asyncio.gather(*(self._transform_piece(job_id, system, g, index=i, total=len(groups),
                                                                    context_text=context_text, previous="", ratio=DIGEST_RATIO,
                                                                    use_cache=use_cache) for i, g in enumerate(groups)))
             digests = [r[0] for r in results]
-        system, user = M.build_reduce_prompt(options, "\n\n".join(digests), context_text)
+            new_size = estimate_tokens("\n\n".join(digests))
+            if new_size > size * 0.9 and new_size <= hard_budget:
+                break  # condensing has stopped helping and the primary provider can take it as is
+            size = new_size
+        system, user = M.build_reduce_prompt(options, "\n\n".join(digests), context_text,
+                                             input_words=self.store.get_job(job_id).get("input_words"))
         self.store.delete_chunks(job_id, "reduce")
         self.store.add_chunks(job_id, "reduce", [{"index": 0, "uid": "reduce-final", "text": "\n\n".join(digests),
                                                   "words": count_words("\n\n".join(digests))}])
@@ -513,10 +533,14 @@ class TransformationEngine:
         parts: list[str] = []
         for chunk in ordered:
             out = chunk["output"].strip()
-            # Restore a section heading the model dropped at the start of a chunk.
+            # Restore a section heading the model dropped at the start of a chunk. Only for
+            # modes that rewrite the source section by section; generative modes (article,
+            # technical docs, email, custom...) write their own titles, and re-adding the
+            # source heading stacked two titles on top of each other.
             first_line = chunk["text"].strip().split("\n", 1)[0]
             match = HEADING_RE.match(first_line)
-            if match and match.group(2).strip().lower() not in out.lower()[:400]:
+            if match and options.mode in HEADING_PRESERVING_MODES and not HEADING_RE.match(out.split("\n", 1)[0].strip()) \
+                    and match.group(2).strip().lower() not in out.lower()[:400]:
                 out = f"{first_line}\n\n{out}"
             if parts:
                 prev_paras = [p for p in re.split(r"\n\s*\n", parts[-1]) if p.strip()]
