@@ -119,3 +119,23 @@ def test_vercel_entrypoint_explains_startup_errors(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=60)
     assert "503 The server could not start. ConfigError: On Vercel, set DATABASE_URL" in out.stdout, out.stderr[-2000:]
     assert out.stdout.strip().endswith("503")
+
+
+def test_missing_secret_key_is_generated_once_and_kept_in_the_database(monkeypatch, tmp_path):
+    from backend.engine import build_state
+    from backend.engine.config import ConfigError, load_settings
+    from backend.engine.store import Store
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("AI_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key_for_config_only")
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(ConfigError, match="SECRET_KEY"):
+        load_settings()  # SQLite in production: nowhere safe to keep a generated key
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host/db")
+    settings = load_settings()
+    assert settings.secret_key_auto and settings.secret_key == ""
+    store = Store(f"sqlite:///{tmp_path}/k.db")
+    first = build_state(settings, store).settings.secret_key
+    settings2 = load_settings()
+    assert len(first) == 64 and build_state(settings2, store).settings.secret_key == first
