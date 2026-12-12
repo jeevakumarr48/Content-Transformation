@@ -22,6 +22,9 @@ def build_state(settings: Settings | None = None, store: Store | None = None,
                 router: ProviderRouter | None = None) -> EngineState:
     settings = settings or get_settings()
     store = store or Store(settings.database_url or None)
+    if settings.secret_key_auto and not settings.secret_key:
+        import secrets
+        settings.secret_key = store.get_or_create_setting("secret_key", lambda: secrets.token_hex(32))
     router = router or ProviderRouter(settings)
     return EngineState(settings, store, router, TransformationEngine(settings, store, router))
 
@@ -44,7 +47,7 @@ class _RedactKeys(logging.Filter):
 
 
 def install_log_redaction(settings: Settings) -> None:
-    redactor = _RedactKeys([settings.openai_api_key, settings.gemini_api_key, settings.secret_key])
+    redactor = _RedactKeys([settings.openai_api_key, settings.gemini_api_key, settings.groq_api_key, settings.secret_key])
     for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access", "engine", "httpx"):
         logging.getLogger(name).addFilter(redactor)
     # httpx logs full request URLs at INFO; keep it quiet.

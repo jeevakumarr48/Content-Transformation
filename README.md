@@ -214,7 +214,7 @@ The whole app (React UI and FastAPI) deploys as one Vercel project: `pyproject.t
 1. <https://vercel.com/new> → **Import** this GitHub repository. Leave the root directory as the repository root; Vercel detects FastAPI.
 2. Before clicking **Deploy**, open **Environment Variables** and add:
    - `GEMINI_API_KEY` and `GROQ_API_KEY`
-   - `SECRET_KEY`: any random text of 32+ characters (for example from `openssl rand -hex 32`). Don't change it later; it keys anonymous history.
+   - `SECRET_KEY` (optional): random text of 32+ characters. If it's missing or too short, the app generates one on first start and keeps it in the database. Don't change it later; it keys anonymous history.
    - `DATABASE_URL`: your Neon connection string. Alternatively, after the first deploy, add Neon from the project's **Storage** tab, which sets `DATABASE_URL` for you, then redeploy.
 3. Deploy. The app is at `https://<project>.vercel.app`.
 

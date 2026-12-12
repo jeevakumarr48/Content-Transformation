@@ -103,6 +103,12 @@ leases = Table(
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )
 
+app_settings = Table(
+    "ct_settings", metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Text, nullable=False),
+)
+
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
@@ -262,6 +268,22 @@ class Store:
             result = conn.execute(update(chunks).where(chunks.c.job_id == job_id, chunks.c.status == "failed")
                                   .values(status="pending", error=None))
         return result.rowcount
+
+    # ------------------------------------------------------------------ settings
+    def get_or_create_setting(self, key: str, factory) -> str:
+        """Return a stored value, creating it once (safe if several instances start together)."""
+        from sqlalchemy.exc import IntegrityError
+        with self.engine.connect() as conn:
+            row = conn.execute(select(app_settings.c.value).where(app_settings.c.key == key)).first()
+        if row:
+            return row[0]
+        try:
+            with self._lock, self.engine.begin() as conn:
+                conn.execute(app_settings.insert().values(key=key, value=factory()))
+        except IntegrityError:
+            pass
+        with self.engine.connect() as conn:
+            return conn.execute(select(app_settings.c.value).where(app_settings.c.key == key)).first()[0]
 
     # ------------------------------------------------------------------ leases
     def acquire_lease(self, job_id: str, owner: str, seconds: float) -> bool:

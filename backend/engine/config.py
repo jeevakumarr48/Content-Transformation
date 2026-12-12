@@ -71,6 +71,7 @@ def _bool(name: str, default: bool) -> bool:
 class Settings:
     app_env: str = "development"
     secret_key: str = ""
+    secret_key_auto: bool = False   # generated once and kept in the database
     database_url: str = ""
     cors_origins: list[str] = field(default_factory=list)
 
@@ -281,7 +282,13 @@ def load_settings() -> Settings:
         raise ConfigError("AI_PROVIDER=mock is not allowed when APP_ENV=production")
     if s.is_production:
         if len(s.secret_key) < 32:
-            raise ConfigError("SECRET_KEY must be set to at least 32 characters in production")
+            if s.database_url and not s.database_url.startswith("sqlite"):
+                # A persistent database can hold a generated key, so the app still starts.
+                if s.secret_key:
+                    s.warnings.append("SECRET_KEY is shorter than 32 characters; using a generated key stored in the database instead.")
+                s.secret_key, s.secret_key_auto = "", True
+            else:
+                raise ConfigError("SECRET_KEY must be set to at least 32 characters in production")
         if not (s.openai_api_key or s.gemini_api_key or s.groq_api_key):
             raise ConfigError("Production needs at least one of GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY")
         if any(o == "*" for o in s.cors_origins):
