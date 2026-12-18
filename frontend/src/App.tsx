@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { Toaster } from 'react-hot-toast'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
 import { Spinner } from './components/ui'
 import { AppProvider } from './lib/appContext'
@@ -19,7 +19,8 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<Layout />}>
-            <Route index element={<Dashboard />} />
+            <Route index element={<Navigate to="/workspace" replace />} />
+            <Route path="dashboard" element={<Dashboard />} />
             <Route path="workspace" element={<Workspace />} />
             <Route path="results/:id" element={<Results />} />
             <Route path="history" element={<HistoryPage />} />

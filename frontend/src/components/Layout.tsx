@@ -6,7 +6,7 @@ import { useTheme } from '../lib/prefs'
 import { Banner } from './ui'
 
 const NAV = [
-  { to: '/', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, end: true },
+  { to: '/dashboard', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, end: true },
   { to: '/workspace', label: 'Workspace', short: 'Create', icon: PenSquare },
   { to: '/history', label: 'History', short: 'History', icon: History },
   { to: '/settings', label: 'Settings', short: 'Settings', icon: Settings },
@@ -24,7 +24,7 @@ function Logo({ className = '' }: { className?: string }) {
   )
 }
 
-function ConnectionDot() {
+export function ConnectionDot() {
   const { health, healthError } = useApp()
   const state = healthError ? 'offline' : !health ? 'checking' : health.ai_ready ? 'ready' : 'no-ai'
   const order = health?.provider_order ?? []
@@ -48,7 +48,7 @@ export default function Layout() {
   const { health, healthError } = useApp()
   const location = useLocation()
   const dark = theme === 'dark' || (theme === 'system' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-  const wide = location.pathname.startsWith('/workspace') || location.pathname.startsWith('/results')
+  const wide = location.pathname.startsWith('/workspace')
 
   return (
     <div className="flex min-h-screen">
@@ -71,7 +71,7 @@ export default function Layout() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-surface/90 px-4 backdrop-blur sm:px-6">
+        <header className={`sticky top-0 z-30 flex h-14 items-center ${wide ? 'lg:hidden' : ''} gap-3 border-b border-line bg-surface/90 px-4 backdrop-blur sm:px-6`}>
           <Logo className="h-8 w-8 lg:hidden" />
           <div className="flex min-w-0 items-center gap-2 text-sm">
             <span className="hidden font-display font-semibold tracking-tight sm:inline">Content Transformer</span>
@@ -99,17 +99,17 @@ export default function Layout() {
           </nav>
         )}
 
-        <main className={`mx-auto w-full flex-1 px-4 py-5 sm:px-6 ${wide ? 'max-w-[1680px]' : 'max-w-7xl lg:px-8 lg:py-8'}`} key={location.pathname}>
+        <main className={wide ? 'flex w-full min-w-0 flex-1 flex-col lg:h-screen' : 'mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-8'} key={location.pathname}>
           {healthError && (
-            <div className="mb-4"><Banner tone="error">The backend is unreachable: {healthError}</Banner></div>
+            <div className={wide ? 'px-4 pt-4' : 'mb-4'}><Banner tone="error">The backend is unreachable: {healthError}</Banner></div>
           )}
           {health?.config.mock_provider_active && (
-            <div className="mb-4"><Banner tone="warn">
+            <div className={wide ? 'px-4 pt-4' : 'mb-4'}><Banner tone="warn">
               Development mock provider is active. Outputs echo the input and are <strong>not AI-generated</strong>.
               Set GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY and AI_PROVIDER on the server for real transformations.
             </Banner></div>
           )}
-          <div className="fade-in"><Outlet /></div>
+          <div className={wide ? 'fade-in flex min-h-0 flex-1 flex-col' : 'fade-in'}><Outlet /></div>
         </main>
       </div>
     </div>

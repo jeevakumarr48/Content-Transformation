@@ -12,7 +12,7 @@ export const BASE_DEFAULTS: TransformSettings = {
 
 export function getTheme(): Theme {
   const t = localStorage.getItem(THEME_KEY)
-  return t === 'light' || t === 'dark' ? t : 'system'
+  return t === 'light' || t === 'dark' || t === 'system' ? t : 'light'
 }
 
 export function applyTheme(theme: Theme) {

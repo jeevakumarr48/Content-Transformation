@@ -2,15 +2,22 @@ import { FileText, Sparkles, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import toast from 'react-hot-toast'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { Banner, Segmented, Spinner, Toggle } from '../components/ui'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ConnectionDot } from '../components/Layout'
+import { Banner, Segmented, Spinner } from '../components/ui'
 import { api } from '../lib/api'
 import { useApp } from '../lib/appContext'
 import { getDefaults } from '../lib/prefs'
-import { countWords, estimateTokens, fmt, readingTime, STRATEGY_LABEL } from '../lib/text'
-import type { Estimate, TransformSettings } from '../lib/types'
+import { countWords, estimateTokens, fmt, readingTime, STRATEGY_LABEL, timeAgo } from '../lib/text'
+import type { Estimate, Job, TransformSettings } from '../lib/types'
 
 const DRAFT_KEY = 'ct.draft'
+
+const SHORT_MODE: Record<string, string> = {
+  paraphrase: 'Paraphrase', summarize: 'Summarize', expand: 'Expand', simplify: 'Simplify', grammar: 'Grammar fix',
+  professional: 'Professional', academic: 'Academic', blog: 'Blog post', email: 'Email', social: 'Social post',
+  article: 'Article', technical: 'Tech docs', bullets: 'Bullet points', notes: 'Study notes', custom: 'Custom',
+}
 
 interface Draft { text: string; sourceName: string | null; settings: TransformSettings; uploadWarnings: string[] }
 
@@ -49,6 +56,10 @@ export default function Workspace() {
   const [estimating, setEstimating] = useState(false)
   const submitLock = useRef(false)
   const [showAllModes, setShowAllModes] = useState(false)
+  const [recent, setRecent] = useState<Job[] | null>(null)
+  useEffect(() => {
+    api.history({ limit: 4 }).then((r) => setRecent(r.items)).catch(() => setRecent([]))
+  }, [])
 
   const set = <K extends keyof TransformSettings>(key: K, value: TransformSettings[K]) => setSettings((s) => ({ ...s, [key]: value }))
 
@@ -127,18 +138,20 @@ export default function Workspace() {
   }
 
   const clearInput = () => { setText(''); setSourceName(null); setUploadWarnings([]) }
-  const mode = catalog?.modes.find((m) => m.key === settings.mode)
 
   const modes = catalog?.modes ?? []
   const QUICK = 6
   const shownModes = showAllModes ? modes
     : modes.slice(0, QUICK).concat(modes.slice(QUICK).filter((m) => m.key === settings.mode))
+  const checks: [keyof TransformSettings, string][] = [
+    ['preserve_meaning', 'Preserve meaning'], ['preserve_facts', 'Keep facts and figures'], ['preserve_terminology', 'Keep technical terms'],
+  ]
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_260px]">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <h1 className="sr-only">Workspace</h1>
 
-      <aside className="card flex flex-col gap-5 p-5 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-96px)] lg:overflow-y-auto" aria-label="Transformation settings">
+      <aside className="flex shrink-0 flex-col gap-5 border-b border-line bg-surface p-5 lg:w-[300px] lg:overflow-y-auto lg:border-b-0 lg:border-r" aria-label="Transformation settings">
         <h2 className="font-display text-base font-semibold">Transformation</h2>
         <div>
           <span className="label" id="mode-label">Mode</span>
@@ -148,8 +161,8 @@ export default function Workspace() {
               return (
                 <button key={m.key} type="button" role="radio" aria-checked={active} title={m.description}
                         onClick={() => set('mode', m.key)}
-                        className={`rounded-lg border px-2.5 py-2 text-left text-[13px] leading-snug transition ${active ? 'border-accent bg-accent-soft font-medium text-accent ring-1 ring-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
-                  {m.label}
+                        className={`truncate rounded-lg border px-2.5 py-2 text-left text-[13px] transition ${active ? 'border-accent bg-accent-soft font-medium text-accent ring-1 ring-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
+                  {SHORT_MODE[m.key] ?? m.label}
                 </button>
               )
             })}
@@ -160,9 +173,8 @@ export default function Workspace() {
               {showAllModes ? 'Show fewer modes' : `All ${modes.length} modes`}
             </button>
           )}
-          {mode?.description && <p className="mt-2 text-xs text-muted">{mode.description}</p>}
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label className="label" htmlFor="tone">Tone</label>
             <select id="tone" className="field" value={settings.tone} onChange={(e) => set('tone', e.target.value)}>
@@ -180,58 +192,40 @@ export default function Workspace() {
           <span className="label">Length</span>
           <Segmented label="Output length" value={settings.length} onChange={(v) => set('length', v)}
                      options={[{ key: 'short', label: 'Short' }, { key: 'medium', label: 'Medium' }, { key: 'detailed', label: 'Detailed' }]} />
-          <input className="field mt-2" placeholder="Custom length, e.g. “about 300 words”" maxLength={300}
-                 value={settings.custom_length} onChange={(e) => set('custom_length', e.target.value)} aria-label="Custom length instruction" />
         </div>
-        <div>
-          <span className="label">Preserve</span>
-          <Toggle checked={settings.preserve_meaning} onChange={(v) => set('preserve_meaning', v)} label="Original meaning" />
-          <Toggle checked={settings.preserve_facts} onChange={(v) => set('preserve_facts', v)} label="Facts and figures" hint="Names, dates, numbers stay exact" />
-          <Toggle checked={settings.preserve_terminology} onChange={(v) => set('preserve_terminology', v)} label="Technical terminology" />
+        <div className="flex flex-col gap-2.5">
+          {checks.map(([key, text]) => (
+            <label key={key} className="flex cursor-pointer items-center gap-2.5 text-[13px]">
+              <input type="checkbox" className="h-4 w-4 cursor-pointer accent-[var(--accent)]" checked={settings[key] as boolean}
+                     onChange={(e) => set(key, e.target.checked as never)} />
+              {text}
+            </label>
+          ))}
         </div>
         <div>
           <label className="label" htmlFor="instructions">Instructions {settings.mode === 'custom' && <span className="text-bad">*</span>}</label>
-          <textarea id="instructions" className="field min-h-20 resize-y" maxLength={4000}
-                    placeholder={settings.mode === 'custom' ? 'Describe exactly how to transform the text…' : 'Optional, e.g. “Use British spelling”'}
+          <textarea id="instructions" className="field h-[70px] resize-y" maxLength={4000}
+                    placeholder={settings.mode === 'custom' ? 'Describe exactly how to transform the text…' : 'Optional, e.g. use British spelling'}
                     value={settings.custom_instructions} onChange={(e) => set('custom_instructions', e.target.value)} />
+          <input className="field mt-2" placeholder="Custom length, e.g. about 300 words" maxLength={300}
+                 value={settings.custom_length} onChange={(e) => set('custom_length', e.target.value)} aria-label="Custom length instruction" />
         </div>
-        <div className="sticky -bottom-5 z-10 -mx-5 -mb-5 mt-auto border-t border-line bg-surface px-5 pt-3 pb-5">
-          <button className="btn-primary w-full py-3 text-[15px]" onClick={submit} disabled={!!blockedReason || submitting}>
-            {submitting ? <Spinner /> : <Sparkles className="h-4 w-4" />} {submitting ? 'Starting…' : 'Generate'}
+        <div className="mt-auto">
+          <button className="btn-primary w-full rounded-[10px] py-3 text-sm" onClick={submit} disabled={!!blockedReason || submitting}>
+            {submitting ? <Spinner /> : <Sparkles className="h-4 w-4" />} {submitting ? 'Starting…' : 'Transform'}
           </button>
           {blockedReason && text.trim() && <p className="mt-2 text-center text-xs text-muted">{blockedReason}</p>}
         </div>
       </aside>
 
-      <section className="flex min-w-0 flex-col gap-3" aria-label="Input">
+      <section className="flex min-w-0 flex-1 flex-col gap-3 p-4" aria-label="Input">
         <div className="flex flex-wrap items-center gap-2">
           <button className="btn-secondary py-1.5" onClick={open} disabled={!!uploading}>
             {uploading ? <Spinner /> : <Upload className="h-4 w-4" />} {uploading ? `Extracting ${uploading}…` : 'Upload TXT, PDF or DOCX'}
           </button>
           {sourceName && <span className="chip"><FileText className="h-3 w-3" /> {sourceName}</span>}
-          <span className="hidden text-xs text-muted sm:inline">or drag a file onto the editor</span>
+          <span className="hidden text-xs text-muted sm:inline">or drag a file onto the source</span>
           {text && <button className="btn-ghost ml-auto py-1.5" onClick={clearInput}><X className="h-4 w-4" /> Clear</button>}
-        </div>
-        <div {...getRootProps()} className={`card relative flex flex-1 flex-col overflow-hidden ${isDragActive ? 'ring-2 ring-accent' : ''}`}>
-          <input {...getInputProps()} aria-label="Upload document" />
-          <div className="flex items-center justify-between border-b border-line px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-            Source
-            <span className="normal-case tracking-normal">{fmt(words)} words</span>
-          </div>
-          <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Content to transform"
-                    placeholder="Paste or type your content here. Extracted document text also appears here so you can review and edit it before transforming."
-                    className="doc block min-h-[420px] w-full flex-1 resize-y bg-transparent px-5 py-4 text-[15px] outline-none lg:min-h-[calc(100vh-230px)]" />
-          {isDragActive && (
-            <div className="absolute inset-0 flex items-center justify-center bg-accent-soft/90 text-sm font-medium text-accent">
-              Drop to extract text
-            </div>
-          )}
-          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-5 py-2 text-xs text-muted xl:hidden" aria-live="polite">
-            <span><strong className="text-ink">{fmt(words)}</strong> words</span>
-            <span>{fmt(text.length)} characters</span>
-            <span>~{fmt(tokens)} tokens</span>
-            <span>{readingTime(words)} read</span>
-          </div>
         </div>
         {(uploadWarnings.length > 0 || (estimate?.warnings.length ?? 0) > 0) && (
           <div className="space-y-2">
@@ -239,45 +233,75 @@ export default function Workspace() {
             {estimate?.warnings.map((w) => <Banner key={w} tone={estimate.over_capacity ? 'error' : 'info'}>{w}</Banner>)}
           </div>
         )}
+        <div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2">
+          <div {...getRootProps()} className={`card relative flex min-h-[420px] flex-col overflow-hidden ${isDragActive ? 'ring-2 ring-accent' : ''}`}>
+            <input {...getInputProps()} aria-label="Upload document" />
+            <div className="flex items-center justify-between px-5 pt-4 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+              Source · {fmt(words)} words
+              {estimating && <Spinner className="h-3 w-3" />}
+            </div>
+            <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Content to transform"
+                      placeholder="Paste or type your content here, or upload a document. You can edit extracted text before transforming."
+                      className="doc block w-full flex-1 resize-none bg-transparent px-5 py-3 text-sm leading-7 text-ink outline-none" />
+            {isDragActive && (
+              <div className="absolute inset-0 flex items-center justify-center bg-accent-soft/90 text-sm font-medium text-accent">
+                Drop to extract text
+              </div>
+            )}
+          </div>
+          <div className="card flex min-h-[200px] flex-col">
+            <div className="px-5 pt-4 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Output</div>
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted">
+              <Sparkles className="h-5 w-5" aria-hidden="true" />
+              <p>The transformed text appears here, side by side with the source, after you press Transform.</p>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <aside className="hidden flex-col gap-4 xl:flex" aria-label="Inspector">
-        <section className="card p-4">
-          <h2 className="label">Input</h2>
+      <aside className="flex shrink-0 flex-col gap-6 border-t border-line bg-surface p-5 lg:w-[260px] lg:overflow-y-auto lg:border-l lg:border-t-0" aria-label="Inspector">
+        <section>
+          <h2 className="label">Stats</h2>
           <div className="grid grid-cols-2 gap-2" aria-live="polite">
-            {([['Words', fmt(words)], ['Characters', fmt(text.length)], ['Tokens (est.)', `~${fmt(tokens)}`], ['Read time', readingTime(words)]] as const).map(([k, v]) => (
+            {([['Words', fmt(words)], ['Read time', readingTime(words)], ['Characters', fmt(text.length)], ['Tokens', `~${fmt(tokens)}`]] as const).map(([k, v]) => (
               <div key={k} className="rounded-lg bg-surface-2 p-2.5">
                 <div className="text-[11px] text-muted">{k}</div>
                 <div className="font-display text-lg font-semibold tabular-nums">{v}</div>
               </div>
             ))}
           </div>
-        </section>
-        <section className="card p-4 text-sm">
-          <h2 className="label flex items-center gap-2">Processing plan {estimating && <Spinner className="h-3 w-3" />}</h2>
-          {estimate ? (
-            <dl className="space-y-2">
-              <div className="flex justify-between gap-2"><dt className="text-muted">Size</dt><dd className="text-right">{estimate.size_class.label}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-muted">Strategy</dt><dd className="text-right">{STRATEGY_LABEL[estimate.strategy]}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-muted">Chunks</dt><dd className="tabular-nums">{estimate.chunk_count}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-muted">AI calls</dt><dd className="tabular-nums">~{estimate.estimated_ai_calls}</dd></div>
-              {estimate.estimated_cost_usd != null && (
-                <div className="flex justify-between gap-2"><dt className="text-muted">Est. cost</dt><dd className="tabular-nums">${estimate.estimated_cost_usd}</dd></div>
-              )}
-            </dl>
-          ) : <p className="text-xs text-muted">Add text to see how it will be processed.</p>}
-          {estimate && estimate.chunk_count > 1 && (
-            <p className="mt-3 border-t border-line pt-3 text-xs text-muted">
-              Large document: chunks of up to ~{fmt(estimate.chunk_target_tokens)} tokens, {estimate.concurrency} at a time. Progress is saved per chunk.
+          {estimate && (
+            <p className="mt-2 text-xs text-muted">
+              {estimate.size_class.label} · {estimate.chunk_count} chunk{estimate.chunk_count === 1 ? '' : 's'} · {STRATEGY_LABEL[estimate.strategy]}
+              {estimate.estimated_cost_usd != null && ` · ≈ $${estimate.estimated_cost_usd}`}
             </p>
           )}
         </section>
-        {health && (
-          <section className="card p-4 text-xs text-muted">
-            <h2 className="label">Limits</h2>
-            TXT, PDF and DOCX up to {health.config.limits.max_upload_mb} MB, and up to {fmt(health.config.limits.max_input_words)} words per run.
-          </section>
-        )}
+        <section className="text-[13px]">
+          <h2 className="label">Quality checks</h2>
+          <ul className="flex flex-col gap-2">
+            {['Meaning', 'Figures kept', 'Length', 'Structure'].map((c) => (
+              <li key={c} className="flex justify-between"><span>{c}</span><span className="text-muted">After run</span></li>
+            ))}
+          </ul>
+        </section>
+        <section className="text-[13px]">
+          <h2 className="label">Versions</h2>
+          {recent === null ? <Spinner /> : recent.length === 0 ? (
+            <p className="text-xs text-muted">Your transformations will be listed here.</p>
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {recent.map((j, i) => (
+                <li key={j.id}>
+                  <Link to={`/results/${j.id}`} className={`block truncate rounded-lg px-2.5 py-2 ${i === 0 ? 'bg-accent-soft text-accent' : 'hover:bg-surface-2'}`}>
+                    {j.mode_label} · {j.length} · {timeAgo(j.created_at)}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <div className="mt-auto"><ConnectionDot /></div>
       </aside>
     </div>
   )

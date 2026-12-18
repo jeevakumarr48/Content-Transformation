@@ -21,7 +21,7 @@ describe('text utilities', () => {
 describe('Dashboard', () => {
   it('renders real usage numbers, recent items and tools', async () => {
     mockApi({ ...baseRoutes, 'GET /history': { items: [job()], total: 1 } })
-    renderAt('/')
+    renderAt('/dashboard')
     expect(await screen.findByText('12,345')).toBeInTheDocument()
     expect(screen.getByText('notes.txt')).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: /Summarization/ })).toBeInTheDocument()
@@ -30,7 +30,7 @@ describe('Dashboard', () => {
 
   it('shows an error banner when the backend is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network') }))
-    renderAt('/')
+    renderAt('/dashboard')
     expect((await screen.findAllByText(/Cannot reach the server/)).length).toBeGreaterThan(0)
   })
 })
@@ -48,7 +48,7 @@ describe('Workspace', () => {
       'GET /history': { items: [], total: 0 },
     })
     renderAt('/workspace')
-    const generate = await screen.findByRole('button', { name: /Generate/ })
+    const generate = await screen.findByRole('button', { name: /Transform/ })
     expect(generate).toBeDisabled()
     await user.type(screen.getByLabelText('Content to transform'), 'Hello there world')
     expect(screen.getAllByText('3').length).toBeGreaterThan(0)
@@ -66,7 +66,7 @@ describe('Workspace', () => {
     renderAt('/workspace')
     await user.type(await screen.findByLabelText('Content to transform'), 'Some text')
     await user.click(screen.getByRole('radio', { name: /Custom/ }))
-    expect(screen.getByRole('button', { name: /Generate/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Transform/ })).toBeDisabled()
     expect(screen.getByText('Custom transformation needs instructions.')).toBeInTheDocument()
   })
 
