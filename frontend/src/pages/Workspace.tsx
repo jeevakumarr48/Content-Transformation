@@ -148,7 +148,7 @@ export default function Workspace() {
               return (
                 <button key={m.key} type="button" role="radio" aria-checked={active} title={m.description}
                         onClick={() => set('mode', m.key)}
-                        className={`rounded-xl border px-2.5 py-2 text-left text-[13px] leading-snug transition ${active ? 'border-accent/40 bg-accent-soft font-medium text-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
+                        className={`rounded-lg border px-2.5 py-2 text-left text-[13px] leading-snug transition ${active ? 'border-accent bg-accent-soft font-medium text-accent ring-1 ring-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
                   {m.label}
                 </button>
               )

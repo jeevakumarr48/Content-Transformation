@@ -3,15 +3,18 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg: #f7f7fb;
+  --bg: #f4f5f7;
   --surface: #ffffff;
-  --surface-2: #f1f1f8;
-  --line: #e4e4ee;
-  --ink: #14152b;
-  --muted: #555770;
-  --accent: #4338ca;
+  --surface-2: #f0f1f4;
+  --line: #e3e5ea;
+  --ink: #16181d;
+  --muted: #5f6572;
+  --accent: #c2410c;
   --accent-ink: #ffffff;
-  --accent-soft: #efedfe;
+  --accent-soft: #fff1e8;
+  --rail: #16181d;
+  --rail-ink: #8e94a0;
+  --rail-active: #2a2d35;
   --ok: #15803d;
   --ok-soft: #e9f7ee;
   --warn: #b45309;
@@ -20,19 +23,22 @@
   --bad-soft: #fdecec;
   --ins: #dcfce7;
   --del: #fee2e2;
-  --mark: #e4e1fd;
+  --mark: #fde7d8;
 }
 
 .dark {
-  --bg: #0e0f1a;
-  --surface: #161728;
-  --surface-2: #1e2033;
-  --line: #2b2d45;
-  --ink: #ececf6;
-  --muted: #a0a2bc;
-  --accent: #8b85ff;
-  --accent-ink: #0e0f1a;
-  --accent-soft: #26244a;
+  --bg: #0f1115;
+  --surface: #16181d;
+  --surface-2: #1d2027;
+  --line: #2a2e37;
+  --ink: #eceef2;
+  --muted: #9ba1ad;
+  --accent: #fb8a4c;
+  --accent-ink: #16181d;
+  --accent-soft: #3a2116;
+  --rail: #0a0b0e;
+  --rail-ink: #8e94a0;
+  --rail-active: #22252d;
   --ok: #4ade80;
   --ok-soft: #13291b;
   --warn: #fbbf24;
@@ -41,7 +47,7 @@
   --bad-soft: #321515;
   --ins: #12351f;
   --del: #3e1717;
-  --mark: #2f2b5c;
+  --mark: #4a2a17;
 }
 
 @theme inline {
@@ -60,6 +66,9 @@
   --color-warn-soft: var(--warn-soft);
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);
+  --color-rail: var(--rail);
+  --color-rail-ink: var(--rail-ink);
+  --color-rail-active: var(--rail-active);
   --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -81,17 +90,17 @@ button:disabled { cursor: not-allowed; }
 ::selection { background: var(--accent-soft); }
 }
 
-@utility card { @apply rounded-2xl border border-line bg-surface; }
+@utility card { @apply rounded-xl border border-line bg-surface; }
 @utility panel { @apply border-line bg-surface; }
-@utility btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition-colors duration-150 disabled:opacity-50 cursor-pointer; }
+@utility btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors duration-150 disabled:opacity-50 cursor-pointer; }
 @utility btn-primary { @apply btn bg-accent text-accent-ink font-semibold hover:opacity-90; }
 @utility btn-secondary { @apply btn border border-line bg-surface hover:bg-surface-2; }
 @utility btn-ghost { @apply btn text-muted hover:bg-surface-2 hover:text-ink; }
 @utility btn-danger { @apply btn border border-line text-bad hover:bg-bad-soft; }
-@utility field { @apply w-full rounded-xl border border-line bg-surface px-3 py-2 text-sm outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20; }
+@utility field { @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20; }
 @utility label { @apply mb-2 block text-[11px] font-semibold uppercase tracking-[0.06em] text-muted; }
-@utility tabs { @apply inline-flex gap-0.5 rounded-full bg-surface-2 p-[3px]; }
-@utility tab { @apply inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm text-muted transition hover:text-ink cursor-pointer; }
+@utility tabs { @apply inline-flex gap-0.5 rounded-[10px] bg-surface-2 p-[3px]; }
+@utility tab { @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm text-muted transition hover:text-ink cursor-pointer; }
 @utility chip { @apply inline-flex items-center gap-1 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-xs text-muted; }
 
 .diff ins { background: var(--ins); text-decoration: none; border-radius: 2px; }
