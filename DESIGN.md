@@ -1,26 +1,23 @@
-# TransformIQ Design System
+# Content Transformer Design System
 
 ## Direction
 
-Ink + Signal: an editorial intelligence workspace for people who need to move existing information into new contexts without losing its meaning.
+Studio layout, Composer colours: a calm, light workspace with a soft lavender-grey canvas, white rounded panels and one indigo accent. The Create screen is a three-pane tool: settings on the left, the source editor in the middle, and an inspector (input stats, processing plan, limits) on the right. Results use the same structure: side-by-side, changes or edit tabs in the middle and comparison, quality checks and details on the right.
 
-## Palette
+## Palette (light / dark)
 
-- Ink: `#202321` for navigation, pipeline surfaces, and high-trust contrast.
-- Paper: `#F3F1EC` for the application canvas.
-- White: `#FFFEF9` for working surfaces and source documents.
-- Cobalt: `#3155D8` for actions, evidence links, and active reasoning states.
-- Lime: `#B8DB55` for verified, ready, and demo states.
-- Peach: `#F2B09A` for quality and attention metrics.
+- Canvas `#F7F7FB` / `#0E0F1A`
+- Surface `#FFFFFF` / `#161728`, secondary surface `#F1F1F8` / `#1E2033`
+- Lines `#E4E4EE` / `#2B2D45`
+- Ink `#14152B` / `#ECECF6`, muted `#555770` / `#A0A2BC`
+- Accent indigo `#4338CA` / `#8B85FF`, accent tint `#EFEDFE` / `#26244A`
+
+All tokens live in `frontend/src/index.css`.
 
 ## Type
 
-DM Sans handles the operating interface. Space Mono is reserved for provenance, locations, status, and system labels. Source content uses a restrained serif treatment to distinguish authored output from controls.
+Inter for the interface and content. Space Grotesk for the wordmark, page titles and stat numbers. Section labels are 11px uppercase with wide tracking.
 
-## Composition
+## Shape and navigation
 
-The primary surface is an editorial cockpit: a compact ink sidebar, quiet paper canvas, asymmetric evidence panels, and a dark pipeline card that makes the product mechanism visible before generation. Content DNA and claim ledgers use dense rows rather than decorative metric cards. Transformation Studio keeps controls sticky on the left and the generated document, scores, storyboard, verification, and assistant in one scrollable output rail.
-
-## Interaction
-
-Source ingestion is always a distinct state from analysis. Claims, map nodes, verification rows, and generated sentences are selectable and drive the evidence panel. Batch outputs become tabs, and local edits remain explicitly marked as local until audited again.
+Panels use 16px radii, controls 12px, tabs and the top navigation are pills. Navigation is a pill switcher in a slim top bar with the AI status and theme toggle on the right; on phones it collapses into a menu.
