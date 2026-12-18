@@ -1,4 +1,4 @@
-import { History, LayoutDashboard, Menu, Moon, PenSquare, Settings, Sparkles, Sun, X } from 'lucide-react'
+import { History, LayoutDashboard, Menu, Moon, PenSquare, Settings, Sun, X } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useApp } from '../lib/appContext'
@@ -6,23 +6,38 @@ import { useTheme } from '../lib/prefs'
 import { Banner } from './ui'
 
 const NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/workspace', label: 'Workspace', icon: PenSquare },
-  { to: '/history', label: 'History', icon: History },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, end: true },
+  { to: '/workspace', label: 'Workspace', short: 'Create', icon: PenSquare },
+  { to: '/history', label: 'History', short: 'History', icon: History },
+  { to: '/settings', label: 'Settings', short: 'Settings', icon: Settings },
 ]
+
+function pageName(path: string) {
+  if (path.startsWith('/results')) return 'Result'
+  return NAV.find((n) => (n.end ? path === n.to : path.startsWith(n.to)))?.label ?? ''
+}
+
+function Logo({ className = '' }: { className?: string }) {
+  return (
+    <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-accent font-display text-sm font-semibold text-accent-ink ${className}`}
+          aria-hidden="true">CT</span>
+  )
+}
 
 function ConnectionDot() {
   const { health, healthError } = useApp()
   const state = healthError ? 'offline' : !health ? 'checking' : health.ai_ready ? 'ready' : 'no-ai'
+  const order = health?.provider_order ?? []
   const meta = {
     offline: ['bg-bad', 'Backend unreachable'], checking: ['bg-line', 'Checking…'],
-    ready: ['bg-ok', `AI ready · ${health?.provider_order[0] ?? ''}`], 'no-ai': ['bg-warn', 'AI not configured'],
+    ready: ['bg-ok', `AI ready · ${order[0] ?? ''}`], 'no-ai': ['bg-warn', 'AI not configured'],
   }[state]
   return (
-    <div className="flex items-center gap-2 text-xs text-muted" title={healthError || undefined}>
+    <div className="flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-xs text-muted"
+         title={healthError || (order.length > 1 ? `Fallback: ${order.slice(1).join(', ')}` : undefined)}>
       <span className={`h-2 w-2 rounded-full ${meta[0]}`} aria-hidden="true" />
       <span>{meta[1]}</span>
+      {state === 'ready' && order.length > 1 && <span className="hidden sm:inline">+ {order.length - 1} fallback</span>}
     </div>
   )
 }
@@ -33,54 +48,58 @@ export default function Layout() {
   const { health, healthError } = useApp()
   const location = useLocation()
   const dark = theme === 'dark' || (theme === 'system' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-
-  const nav = (
-    <nav className="flex flex-col gap-0.5" aria-label="Main">
-      {NAV.map(({ to, label, icon: Icon, end }) => (
-        <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)}
-                 className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-surface-2 font-medium text-ink' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
-          <Icon className="h-4 w-4" aria-hidden="true" /> {label}
-        </NavLink>
-      ))}
-    </nav>
-  )
+  const wide = location.pathname.startsWith('/workspace') || location.pathname.startsWith('/results')
 
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-line bg-surface px-3 py-4 lg:flex">
-        <div className="mb-6 flex items-center gap-2 px-2">
-          <div className="rounded-lg bg-accent p-1.5 text-accent-ink"><Sparkles className="h-4 w-4" /></div>
-          <span className="font-semibold tracking-tight">Content Transformer</span>
-        </div>
-        {nav}
-        <div className="mt-auto space-y-3 px-2">
-          <ConnectionDot />
-          <button className="btn-ghost w-full justify-start px-1" onClick={() => setTheme(dark ? 'light' : 'dark')}
-                  aria-label={`Switch to ${dark ? 'light' : 'dark'} theme`}>
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />} {dark ? 'Light' : 'Dark'} theme
-            {theme === 'system' && <span className="chip ml-auto">auto</span>}
-          </button>
-        </div>
+      <aside className="sticky top-0 hidden h-screen w-[72px] shrink-0 flex-col items-center gap-1.5 bg-rail py-4 lg:flex" aria-label="Sidebar">
+        <Logo className="mb-5" />
+        <nav className="flex flex-col items-center gap-1.5" aria-label="Main">
+          {NAV.map(({ to, label, short, icon: Icon, end }) => (
+            <NavLink key={to} to={to} end={end} title={label} aria-label={label}
+                     className={({ isActive }) => `flex w-14 flex-col items-center gap-1 rounded-[10px] py-2 text-[11px] font-medium transition ${isActive ? 'bg-rail-active text-white' : 'text-rail-ink hover:bg-rail-active/60 hover:text-white'}`}>
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span>{short}</span>
+            </NavLink>
+          ))}
+        </nav>
+        <button className="mt-auto flex h-11 w-11 items-center justify-center rounded-[10px] text-rail-ink transition hover:bg-rail-active hover:text-white"
+                onClick={() => setTheme(dark ? 'light' : 'dark')} aria-label={`Switch to ${dark ? 'light' : 'dark'} theme`}
+                title={`${dark ? 'Light' : 'Dark'} theme`}>
+          {dark ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+        </button>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-surface/90 px-4 py-3 backdrop-blur lg:hidden">
-          <div className="flex items-center gap-2">
-            <div className="rounded-lg bg-accent p-1.5 text-accent-ink"><Sparkles className="h-4 w-4" /></div>
-            <span className="font-semibold">Content Transformer</span>
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-surface/90 px-4 backdrop-blur sm:px-6">
+          <Logo className="h-8 w-8 lg:hidden" />
+          <div className="flex min-w-0 items-center gap-2 text-sm">
+            <span className="hidden font-display font-semibold tracking-tight sm:inline">Content Transformer</span>
+            <span className="hidden text-line sm:inline" aria-hidden="true">/</span>
+            <span className="truncate text-muted">{pageName(location.pathname)}</span>
           </div>
-          <div className="flex items-center gap-1">
-            <button className="btn-ghost p-2" onClick={() => setTheme(dark ? 'light' : 'dark')} aria-label="Toggle theme">
+          <div className="ml-auto flex items-center gap-1">
+            <ConnectionDot />
+            <button className="btn-ghost p-2 lg:hidden" onClick={() => setTheme(dark ? 'light' : 'dark')} aria-label="Toggle theme">
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-            <button className="btn-ghost p-2" onClick={() => setOpen(!open)} aria-label="Open menu" aria-expanded={open}>
+            <button className="btn-ghost p-2 lg:hidden" onClick={() => setOpen(!open)} aria-label="Open menu" aria-expanded={open}>
               {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </header>
-        {open && <div className="border-b border-line bg-surface p-3 lg:hidden">{nav}<div className="mt-3 px-3"><ConnectionDot /></div></div>}
+        {open && (
+          <nav className="flex flex-col gap-0.5 border-b border-line bg-surface p-3 lg:hidden" aria-label="Mobile">
+            {NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)}
+                       className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm ${isActive ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
+                <Icon className="h-4 w-4" aria-hidden="true" /> {label}
+              </NavLink>
+            ))}
+          </nav>
+        )}
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8" key={location.pathname}>
+        <main className={`mx-auto w-full flex-1 px-4 py-5 sm:px-6 ${wide ? 'max-w-[1680px]' : 'max-w-7xl lg:px-8 lg:py-8'}`} key={location.pathname}>
           {healthError && (
             <div className="mb-4"><Banner tone="error">The backend is unreachable: {healthError}</Banner></div>
           )}

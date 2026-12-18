@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
 import toast from 'react-hot-toast'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Banner, PageHeader, Segmented, Spinner, Toggle } from '../components/ui'
+import { Banner, Segmented, Spinner, Toggle } from '../components/ui'
 import { api } from '../lib/api'
 import { useApp } from '../lib/appContext'
 import { getDefaults } from '../lib/prefs'
@@ -48,6 +48,7 @@ export default function Workspace() {
   const [estimate, setEstimate] = useState<Estimate | null>(null)
   const [estimating, setEstimating] = useState(false)
   const submitLock = useRef(false)
+  const [showAllModes, setShowAllModes] = useState(false)
 
   const set = <K extends keyof TransformSettings>(key: K, value: TransformSettings[K]) => setSettings((s) => ({ ...s, [key]: value }))
 
@@ -128,106 +129,156 @@ export default function Workspace() {
   const clearInput = () => { setText(''); setSourceName(null); setUploadWarnings([]) }
   const mode = catalog?.modes.find((m) => m.key === settings.mode)
 
+  const modes = catalog?.modes ?? []
+  const QUICK = 6
+  const shownModes = showAllModes ? modes
+    : modes.slice(0, QUICK).concat(modes.slice(QUICK).filter((m) => m.key === settings.mode))
+
   return (
-    <div>
-      <PageHeader title="Workspace" subtitle="Paste text or upload a document, choose how to transform it, then generate." />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <section className="min-w-0" aria-label="Input">
-          <div {...getRootProps()} className={`card relative overflow-hidden ${isDragActive ? 'ring-2 ring-accent' : ''}`}>
-            <input {...getInputProps()} aria-label="Upload document" />
-            <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-              <button className="btn-secondary py-1.5" onClick={open} disabled={!!uploading}>
-                {uploading ? <Spinner /> : <Upload className="h-4 w-4" />} {uploading ? `Extracting ${uploading}…` : 'Upload TXT, PDF or DOCX'}
-              </button>
-              {sourceName && (
-                <span className="chip"><FileText className="h-3 w-3" /> {sourceName}</span>
-              )}
-              <span className="hidden text-xs text-muted sm:inline">or drag a file here</span>
-              {text && <button className="btn-ghost ml-auto py-1.5" onClick={clearInput}><X className="h-4 w-4" /> Clear</button>}
-            </div>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Content to transform"
-                      placeholder="Paste or type your content here. Extracted document text also appears here so you can review and edit it before transforming."
-                      className="doc block min-h-[420px] w-full resize-y bg-transparent px-4 py-3 text-[15px] outline-none lg:min-h-[560px]" />
-            {isDragActive && (
-              <div className="absolute inset-0 flex items-center justify-center bg-accent-soft/90 text-sm font-medium text-accent">
-                Drop to extract text
-              </div>
-            )}
-            <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-xs text-muted" aria-live="polite">
-              <span><strong className="text-ink">{fmt(words)}</strong> words</span>
-              <span>{fmt(text.length)} characters</span>
-              <span>~{fmt(tokens)} tokens (estimate)</span>
-              <span>{readingTime(words)} read</span>
-              {estimate && <span>{estimate.size_class.label}</span>}
-              {estimate && <span>{estimate.chunk_count} chunk{estimate.chunk_count === 1 ? '' : 's'} · {STRATEGY_LABEL[estimate.strategy]}</span>}
-              {estimating && <Spinner className="h-3 w-3" />}
-            </div>
+    <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_260px]">
+      <h1 className="sr-only">Workspace</h1>
+
+      <aside className="card flex flex-col gap-5 p-5 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-96px)] lg:overflow-y-auto" aria-label="Transformation settings">
+        <h2 className="font-display text-base font-semibold">Transformation</h2>
+        <div>
+          <span className="label" id="mode-label">Mode</span>
+          <div role="radiogroup" aria-labelledby="mode-label" className="grid grid-cols-2 gap-1.5">
+            {shownModes.map((m) => {
+              const active = m.key === settings.mode
+              return (
+                <button key={m.key} type="button" role="radio" aria-checked={active} title={m.description}
+                        onClick={() => set('mode', m.key)}
+                        className={`rounded-lg border px-2.5 py-2 text-left text-[13px] leading-snug transition ${active ? 'border-accent bg-accent-soft font-medium text-accent ring-1 ring-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
+                  {m.label}
+                </button>
+              )
+            })}
           </div>
-          <div className="mt-3 space-y-2">
+          {modes.length > QUICK && (
+            <button type="button" className="mt-2 text-xs font-medium text-accent hover:underline" onClick={() => setShowAllModes(!showAllModes)}
+                    aria-expanded={showAllModes}>
+              {showAllModes ? 'Show fewer modes' : `All ${modes.length} modes`}
+            </button>
+          )}
+          {mode?.description && <p className="mt-2 text-xs text-muted">{mode.description}</p>}
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="label" htmlFor="tone">Tone</label>
+            <select id="tone" className="field" value={settings.tone} onChange={(e) => set('tone', e.target.value)}>
+              {(catalog?.tones ?? []).map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="label" htmlFor="format">Format</label>
+            <select id="format" className="field" value={settings.output_format} onChange={(e) => set('output_format', e.target.value)}>
+              {(catalog?.formats ?? []).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+            </select>
+          </div>
+        </div>
+        <div>
+          <span className="label">Length</span>
+          <Segmented label="Output length" value={settings.length} onChange={(v) => set('length', v)}
+                     options={[{ key: 'short', label: 'Short' }, { key: 'medium', label: 'Medium' }, { key: 'detailed', label: 'Detailed' }]} />
+          <input className="field mt-2" placeholder="Custom length, e.g. “about 300 words”" maxLength={300}
+                 value={settings.custom_length} onChange={(e) => set('custom_length', e.target.value)} aria-label="Custom length instruction" />
+        </div>
+        <div>
+          <span className="label">Preserve</span>
+          <Toggle checked={settings.preserve_meaning} onChange={(v) => set('preserve_meaning', v)} label="Original meaning" />
+          <Toggle checked={settings.preserve_facts} onChange={(v) => set('preserve_facts', v)} label="Facts and figures" hint="Names, dates, numbers stay exact" />
+          <Toggle checked={settings.preserve_terminology} onChange={(v) => set('preserve_terminology', v)} label="Technical terminology" />
+        </div>
+        <div>
+          <label className="label" htmlFor="instructions">Instructions {settings.mode === 'custom' && <span className="text-bad">*</span>}</label>
+          <textarea id="instructions" className="field min-h-20 resize-y" maxLength={4000}
+                    placeholder={settings.mode === 'custom' ? 'Describe exactly how to transform the text…' : 'Optional, e.g. “Use British spelling”'}
+                    value={settings.custom_instructions} onChange={(e) => set('custom_instructions', e.target.value)} />
+        </div>
+        <div className="sticky -bottom-5 z-10 -mx-5 -mb-5 mt-auto border-t border-line bg-surface px-5 pt-3 pb-5">
+          <button className="btn-primary w-full py-3 text-[15px]" onClick={submit} disabled={!!blockedReason || submitting}>
+            {submitting ? <Spinner /> : <Sparkles className="h-4 w-4" />} {submitting ? 'Starting…' : 'Generate'}
+          </button>
+          {blockedReason && text.trim() && <p className="mt-2 text-center text-xs text-muted">{blockedReason}</p>}
+        </div>
+      </aside>
+
+      <section className="flex min-w-0 flex-col gap-3" aria-label="Input">
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn-secondary py-1.5" onClick={open} disabled={!!uploading}>
+            {uploading ? <Spinner /> : <Upload className="h-4 w-4" />} {uploading ? `Extracting ${uploading}…` : 'Upload TXT, PDF or DOCX'}
+          </button>
+          {sourceName && <span className="chip"><FileText className="h-3 w-3" /> {sourceName}</span>}
+          <span className="hidden text-xs text-muted sm:inline">or drag a file onto the editor</span>
+          {text && <button className="btn-ghost ml-auto py-1.5" onClick={clearInput}><X className="h-4 w-4" /> Clear</button>}
+        </div>
+        <div {...getRootProps()} className={`card relative flex flex-1 flex-col overflow-hidden ${isDragActive ? 'ring-2 ring-accent' : ''}`}>
+          <input {...getInputProps()} aria-label="Upload document" />
+          <div className="flex items-center justify-between border-b border-line px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+            Source
+            <span className="normal-case tracking-normal">{fmt(words)} words</span>
+          </div>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Content to transform"
+                    placeholder="Paste or type your content here. Extracted document text also appears here so you can review and edit it before transforming."
+                    className="doc block min-h-[420px] w-full flex-1 resize-y bg-transparent px-5 py-4 text-[15px] outline-none lg:min-h-[calc(100vh-230px)]" />
+          {isDragActive && (
+            <div className="absolute inset-0 flex items-center justify-center bg-accent-soft/90 text-sm font-medium text-accent">
+              Drop to extract text
+            </div>
+          )}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-5 py-2 text-xs text-muted xl:hidden" aria-live="polite">
+            <span><strong className="text-ink">{fmt(words)}</strong> words</span>
+            <span>{fmt(text.length)} characters</span>
+            <span>~{fmt(tokens)} tokens</span>
+            <span>{readingTime(words)} read</span>
+          </div>
+        </div>
+        {(uploadWarnings.length > 0 || (estimate?.warnings.length ?? 0) > 0) && (
+          <div className="space-y-2">
             {uploadWarnings.map((w) => <Banner key={w} tone="warn">{w}</Banner>)}
             {estimate?.warnings.map((w) => <Banner key={w} tone={estimate.over_capacity ? 'error' : 'info'}>{w}</Banner>)}
           </div>
+        )}
+      </section>
+
+      <aside className="hidden flex-col gap-4 xl:flex" aria-label="Inspector">
+        <section className="card p-4">
+          <h2 className="label">Input</h2>
+          <div className="grid grid-cols-2 gap-2" aria-live="polite">
+            {([['Words', fmt(words)], ['Characters', fmt(text.length)], ['Tokens (est.)', `~${fmt(tokens)}`], ['Read time', readingTime(words)]] as const).map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-surface-2 p-2.5">
+                <div className="text-[11px] text-muted">{k}</div>
+                <div className="font-display text-lg font-semibold tabular-nums">{v}</div>
+              </div>
+            ))}
+          </div>
         </section>
-
-        <aside className="space-y-4" aria-label="Transformation settings">
-          <div className="card space-y-4 p-4">
-            <div>
-              <label className="label" htmlFor="mode">Transformation</label>
-              <select id="mode" className="field" value={settings.mode} onChange={(e) => set('mode', e.target.value)}>
-                {(catalog?.modes ?? []).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-              </select>
-              {mode?.description && <p className="mt-1 text-xs text-muted">{mode.description}</p>}
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="label" htmlFor="tone">Tone</label>
-                <select id="tone" className="field" value={settings.tone} onChange={(e) => set('tone', e.target.value)}>
-                  {(catalog?.tones ?? []).map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="label" htmlFor="format">Format</label>
-                <select id="format" className="field" value={settings.output_format} onChange={(e) => set('output_format', e.target.value)}>
-                  {(catalog?.formats ?? []).map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-                </select>
-              </div>
-            </div>
-            <div>
-              <span className="label">Output length</span>
-              <Segmented label="Output length" value={settings.length} onChange={(v) => set('length', v)}
-                         options={[{ key: 'short', label: 'Short' }, { key: 'medium', label: 'Medium' }, { key: 'detailed', label: 'Detailed' }]} />
-              <input className="field mt-2" placeholder="Custom length, e.g. “about 300 words” (optional)" maxLength={300}
-                     value={settings.custom_length} onChange={(e) => set('custom_length', e.target.value)} aria-label="Custom length instruction" />
-            </div>
-            <div>
-              <span className="label">Preserve</span>
-              <Toggle checked={settings.preserve_meaning} onChange={(v) => set('preserve_meaning', v)} label="Original meaning" />
-              <Toggle checked={settings.preserve_facts} onChange={(v) => set('preserve_facts', v)} label="Facts and figures" hint="Names, dates, numbers stay exact" />
-              <Toggle checked={settings.preserve_terminology} onChange={(v) => set('preserve_terminology', v)} label="Technical terminology" />
-            </div>
-            <div>
-              <label className="label" htmlFor="instructions">Custom instructions {settings.mode === 'custom' && <span className="text-bad">*</span>}</label>
-              <textarea id="instructions" className="field min-h-20 resize-y" maxLength={4000}
-                        placeholder={settings.mode === 'custom' ? 'Describe exactly how to transform the text…' : 'Optional, e.g. “Use British spelling” or “Address the reader as a new hire”.'}
-                        value={settings.custom_instructions} onChange={(e) => set('custom_instructions', e.target.value)} />
-            </div>
-          </div>
-
-          <div className="card p-4">
-            {estimate && estimate.chunk_count > 1 && (
-              <p className="mb-3 text-xs text-muted">
-                Large document: {estimate.chunk_count} chunks of up to ~{fmt(estimate.chunk_target_tokens)} tokens,
-                about {estimate.estimated_ai_calls} AI calls, {estimate.concurrency} at a time. Progress is saved per chunk.
-                {estimate.estimated_cost_usd != null && ` Estimated cost ≈ $${estimate.estimated_cost_usd}.`}
-              </p>
-            )}
-            <button className="btn-primary w-full py-2.5" onClick={submit} disabled={!!blockedReason || submitting}>
-              {submitting ? <Spinner /> : <Sparkles className="h-4 w-4" />} {submitting ? 'Starting…' : 'Generate'}
-            </button>
-            {blockedReason && text.trim() && <p className="mt-2 text-center text-xs text-muted">{blockedReason}</p>}
-          </div>
-        </aside>
-      </div>
+        <section className="card p-4 text-sm">
+          <h2 className="label flex items-center gap-2">Processing plan {estimating && <Spinner className="h-3 w-3" />}</h2>
+          {estimate ? (
+            <dl className="space-y-2">
+              <div className="flex justify-between gap-2"><dt className="text-muted">Size</dt><dd className="text-right">{estimate.size_class.label}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-muted">Strategy</dt><dd className="text-right">{STRATEGY_LABEL[estimate.strategy]}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-muted">Chunks</dt><dd className="tabular-nums">{estimate.chunk_count}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-muted">AI calls</dt><dd className="tabular-nums">~{estimate.estimated_ai_calls}</dd></div>
+              {estimate.estimated_cost_usd != null && (
+                <div className="flex justify-between gap-2"><dt className="text-muted">Est. cost</dt><dd className="tabular-nums">${estimate.estimated_cost_usd}</dd></div>
+              )}
+            </dl>
+          ) : <p className="text-xs text-muted">Add text to see how it will be processed.</p>}
+          {estimate && estimate.chunk_count > 1 && (
+            <p className="mt-3 border-t border-line pt-3 text-xs text-muted">
+              Large document: chunks of up to ~{fmt(estimate.chunk_target_tokens)} tokens, {estimate.concurrency} at a time. Progress is saved per chunk.
+            </p>
+          )}
+        </section>
+        {health && (
+          <section className="card p-4 text-xs text-muted">
+            <h2 className="label">Limits</h2>
+            TXT, PDF and DOCX up to {health.config.limits.max_upload_mb} MB, and up to {fmt(health.config.limits.max_input_words)} words per run.
+          </section>
+        )}
+      </aside>
     </div>
   )
 }

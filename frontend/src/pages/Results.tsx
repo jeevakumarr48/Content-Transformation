@@ -134,7 +134,7 @@ export default function Results() {
       </div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{title}</h1>
+          <h1 className="truncate font-display text-[26px] font-semibold tracking-tight">{title}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <StatusBadge status={job.status} />
             <span className="chip">{job.mode_label}</span>
@@ -170,7 +170,7 @@ export default function Results() {
           <span className="text-muted">Versions:</span>
           {family.map((f, i) => (
             <Link key={f.id} to={`/results/${f.id}`}
-                  className={`rounded-full border px-2.5 py-0.5 text-xs ${f.id === job.id ? 'border-accent bg-accent-soft text-accent' : 'border-line hover:bg-surface-2'}`}>
+                  className={`rounded-full border px-2.5 py-0.5 text-xs ${f.id === job.id ? 'border-accent bg-accent-soft font-medium text-accent' : 'border-line bg-surface hover:bg-surface-2'}`}>
               {i === 0 ? 'Original' : f.options.variation ? `Variation ${f.options.variation + 1}` : `Regenerated ${i}`}
               {f.status !== 'completed' && ` · ${f.status}`}
             </Link>
@@ -179,30 +179,30 @@ export default function Results() {
       )}
 
       {complete && (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
           <div className="min-w-0">
-            <div className="mb-3 flex gap-1 border-b border-line" role="tablist">
+            <div className="tabs mb-3" role="tablist">
               {([['side', 'Side by side', Layers], ['diff', 'Changes', GitCompare], ['edit', 'Edit', Pencil]] as const).map(([key, text, Icon]) => (
                 <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
-                        className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${tab === key ? 'border-accent font-medium text-ink' : 'border-transparent text-muted hover:text-ink'}`}>
+                        className="tab">
                   <Icon className="h-4 w-4" /> {text}
                 </button>
               ))}
             </div>
 
             {tab === 'side' && (
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid gap-3 lg:grid-cols-2">
                 <article className="card min-w-0" aria-label="Original">
-                  <div className="flex items-center justify-between border-b border-line px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted">
+                  <div className="flex items-center justify-between border-b border-line px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
                     Original <span className="normal-case tracking-normal">{fmt(countWords(original))} words</span>
                   </div>
-                  <div className="doc max-h-[640px] overflow-auto px-4 py-3 text-[15px] text-muted">{original}</div>
+                  <div className="doc max-h-[calc(100vh-280px)] min-h-[420px] overflow-auto px-5 py-4 text-[15px] text-muted">{original}</div>
                 </article>
                 <article className="card min-w-0" aria-label="Generated">
-                  <div className="flex items-center justify-between border-b border-line px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted">
+                  <div className="flex items-center justify-between border-b border-line px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
                     Generated{job.edited ? ' (edited)' : ''} <span className="normal-case tracking-normal">{fmt(countWords(output))} words</span>
                   </div>
-                  <div className="doc max-h-[640px] overflow-auto px-4 py-3 text-[15px]">{output}</div>
+                  <div className="doc max-h-[calc(100vh-280px)] min-h-[420px] overflow-auto px-5 py-4 text-[15px]">{output}</div>
                 </article>
               </div>
             )}
@@ -226,7 +226,7 @@ export default function Results() {
 
           <aside className="space-y-4">
             <section className="card p-4">
-              <h2 className="mb-3 text-sm font-medium">Comparison</h2>
+              <h2 className="label">Comparison</h2>
               <table className="w-full text-sm">
                 <thead><tr className="text-xs text-muted"><th className="pb-1 text-left font-normal" /><th className="pb-1 text-right font-normal">Original</th><th className="pb-1 text-right font-normal">Output</th></tr></thead>
                 <tbody>
@@ -239,12 +239,12 @@ export default function Results() {
             </section>
             {job.quality && (
               <section className="card p-4">
-                <h2 className="mb-3 text-sm font-medium">Quality checks</h2>
+                <h2 className="label">Quality checks</h2>
                 <QualityPanel quality={job.quality} />
               </section>
             )}
             <section className="card p-4 text-sm">
-              <h2 className="mb-3 font-medium">Details</h2>
+              <h2 className="label">Details</h2>
               <dl className="space-y-1.5">
                 {[
                   ['Provider', job.provider ? `${job.provider}${job.fallback_used ? ' (fallback)' : ''}` : '—'],

@@ -9,7 +9,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        <h1 className="font-display text-[26px] font-semibold tracking-tight">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -20,8 +20,8 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
   return (
     <div className="card p-4">
-      <div className="text-xs font-medium uppercase tracking-wide text-muted">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums">{value}</div>
+      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">{label}</div>
+      <div className="mt-1 font-display text-2xl font-semibold tabular-nums">{value}</div>
       {hint && <div className="mt-0.5 text-xs text-muted">{hint}</div>}
     </div>
   )
@@ -107,10 +107,10 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   value: T; options: { key: T; label: string }[]; onChange: (v: T) => void; label: string
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex w-full rounded-lg border border-line bg-surface-2 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex w-full overflow-hidden rounded-lg border border-line bg-surface">
       {options.map((o) => (
         <button key={o.key} type="button" role="radio" aria-checked={value === o.key} onClick={() => onChange(o.key)}
-                className={`flex-1 rounded-md px-3 py-1.5 text-sm transition ${value === o.key ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:text-ink'}`}>
+                className={`flex-1 border-l border-line px-3 py-2 text-sm transition first:border-l-0 ${value === o.key ? 'bg-ink font-medium text-surface' : 'text-muted hover:bg-surface-2 hover:text-ink'}`}>
           {o.label}
         </button>
       ))}
